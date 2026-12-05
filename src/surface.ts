@@ -1,9 +1,11 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { existsSync } from "node:fs";
+import { Effect } from "effect";
+import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner";
+import { run } from "./proc.ts";
 import { type Tree, writeTree } from "./tree.ts";
-import { escapeRe, rmrf, runProc } from "./util.ts";
+import { escapeRe, type FsError, fsTry, rmrf } from "./util.ts";
 
 /*
  * The editable surface: an overlay on the user's pi agent dir. Each part uses a mechanism
@@ -41,12 +43,10 @@ export function skillNames(tree: Tree): string[] {
 export function validate(tree: Tree, o: ValidateOpts): string[] {
 	const errs: string[] = [];
 	for (const rel of Object.keys(tree)) {
-		if (!SURFACE.some((r) => r.test(rel)))
-			errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, skills/<name>/..., extensions/<name>.ts)`);
+		if (!SURFACE.some((r) => r.test(rel))) errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, skills/<name>/..., extensions/<name>.ts)`);
 	}
 	const always = tree["APPEND_SYSTEM.md"] ?? "";
-	if (always.length > o.alwaysOnMax)
-		errs.push(`APPEND_SYSTEM.md is ${always.length} chars; cap ${o.alwaysOnMax} (it is sent with every request)`);
+	if (always.length > o.alwaysOnMax) errs.push(`APPEND_SYSTEM.md is ${always.length} chars; cap ${o.alwaysOnMax} (it is sent with every request)`);
 	if (/\{\{|\{[A-Za-z_][A-Za-z0-9_]*\}/.test(always)) errs.push("APPEND_SYSTEM.md contains template braces");
 	if (/pi-autotune:(begin|end)/.test(always)) errs.push("APPEND_SYSTEM.md must not contain pi-autotune markers");
 	for (const m of always.matchAll(PATH_REF))
@@ -92,50 +92,76 @@ function onPath(bin: string): boolean {
  * Bundled scripts must run on this machine: a shebang whose interpreter is on PATH, and a
  * clean syntax check for the languages we can check without executing anything.
  */
-export async function checkScripts(tree: Tree): Promise<string[]> {
-	const errs: string[] = [];
+export const checkScripts = (tree: Tree): Effect.Effect<string[], FsError, ChildProcessSpawner> => {
 	const scripts = Object.keys(tree).filter((r) => /^skills\/[^/]+\/scripts\/[^/]+$/.test(r));
-	if (!scripts.length) return errs;
-	const dir = mkdtempSync(join(tmpdir(), "pi-autotune-scripts-"));
-	try {
-		writeTree(tree, dir);
-		for (const rel of scripts) {
-			const text = tree[rel];
-			const she = /^#!\s*(\S+)(?:\s+(\S+))?/.exec(text);
-			if (!she) {
-				errs.push(`${rel}: needs a shebang line (e.g. #!/usr/bin/env python3) so the agent can run it directly`);
-				continue;
-			}
-			const interp = she[1].endsWith("/env") ? she[2] : she[1];
-			if (!interp || !onPath(interp)) {
-				errs.push(`${rel}: interpreter \`${interp}\` is not installed on this machine; use python3 or sh`);
-				continue;
-			}
-			const base = interp.split("/").pop() ?? "";
-			const p = join(dir, rel);
-			const check: [string, string[]] | null = /^python/.test(base)
-				? [interp, ["-c", "import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])", p]]
-				: /^(sh|bash|dash|zsh)$/.test(base)
-					? [interp, ["-n", p]]
-					: /^node$/.test(base)
-						? [interp, ["--check", p]]
-						: null;
-			if (check) {
-				const r = await runProc(check[0], check[1], { timeoutMs: 20_000 });
-				if (r.code !== 0) errs.push(`${rel}: syntax check failed: ${(r.stderr || r.stdout).trim().slice(0, 400)}`);
-			}
-		}
-	} finally {
-		rmrf(dir);
-	}
-	return errs;
-}
+	if (!scripts.length) return Effect.succeed([]);
+	return Effect.acquireUseRelease(
+		fsTry(() => mkdtempSync(join(tmpdir(), "pi-autotune-scripts-"))),
+		(dir) =>
+			Effect.gen(function* () {
+				const errs: string[] = [];
+				yield* writeTree(tree, dir);
+				for (const rel of scripts) {
+					const text = tree[rel];
+					const she = /^#!\s*(\S+)(?:\s+(\S+))?/.exec(text);
+					if (!she) {
+						errs.push(`${rel}: needs a shebang line (e.g. #!/usr/bin/env python3) so the agent can run it directly`);
+						continue;
+					}
+					const interp = she[1].endsWith("/env") ? she[2] : she[1];
+					if (!interp || !(yield* Effect.sync(() => onPath(interp)))) {
+						errs.push(`${rel}: interpreter \`${interp}\` is not installed on this machine; use python3 or sh`);
+						continue;
+					}
+					const base = interp.split("/").pop() ?? "";
+					const p = join(dir, rel);
+					const check: [string, string[]] | null = /^python/.test(base)
+						? [interp, ["-c", "import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])", p]]
+						: /^(sh|bash|dash|zsh)$/.test(base)
+							? [interp, ["-n", p]]
+							: /^node$/.test(base)
+								? [interp, ["--check", p]]
+								: null;
+					if (check) {
+						const r = yield* run(check[0], check[1], { timeoutMs: 20_000 });
+						if (r.code !== 0) errs.push(`${rel}: syntax check failed: ${(r.stderr || r.stdout).trim().slice(0, 400)}`);
+					}
+				}
+				return errs;
+			}),
+		(dir) => Effect.orDie(rmrf(dir)),
+	);
+};
 
 /** Distinctive identifiers (file names, snake_case, camelCase); plain words stay usable. */
 export function distinctiveNames(names: Iterable<string>): Set<string> {
-	const generic = new Set(["README.md", "README", "tests", "docs", "data", "test", "main", "utils", "index.ts", "index.js",
-		"__init__.py", "conftest.py", "setup.py", "package.json", "tsconfig.json", "Makefile", "LICENSE", "SKILL.md",
-		"APPEND_SYSTEM.md", "AGENTS.md", "CLAUDE.md", "pyproject.toml", "Cargo.toml", "go.mod", ".gitignore"]);
+	const generic = new Set([
+		"README.md",
+		"README",
+		"tests",
+		"docs",
+		"data",
+		"test",
+		"main",
+		"utils",
+		"index.ts",
+		"index.js",
+		"__init__.py",
+		"conftest.py",
+		"setup.py",
+		"package.json",
+		"tsconfig.json",
+		"Makefile",
+		"LICENSE",
+		"SKILL.md",
+		"APPEND_SYSTEM.md",
+		"AGENTS.md",
+		"CLAUDE.md",
+		"pyproject.toml",
+		"Cargo.toml",
+		"go.mod",
+		".gitignore",
+	]);
 	const out = new Set<string>();
 	for (const n of names) {
 		if (generic.has(n) || n.length <= 3) continue;

@@ -1,5 +1,32 @@
 # Changelog
 
+## [Unreleased]
+
+- `/learn stop` stops at once: it kills the job's running pi processes, including
+  children that escaped their process group. Quitting pi stops a running job the same way.
+- Built on Effect v4 (`effect`, `@effect/platform-node`): the first runtime dependencies.
+- Applying a change that would replace your own files (for example an extension with the
+  same name) is refused before anything is written, and the message names the files.
+  Before, the apply stopped halfway. Editors now also get this check, so such a change is
+  not proposed.
+- After `/tree`, `/learn` learns from the conversation on the active branch only. Edits made
+  on a branch you left are still undone when the folder's starting state is rebuilt,
+  because they changed the files.
+- The check for grader material now reads every file in a model's workspace. Before, it
+  skipped files of 5 MB or more.
+- `/learn undo` also removes the empty folders that the apply created (for example
+  `skills/`). Empty folders that you had before the apply stay. A backup made by 0.1.0
+  does not record which folders the apply created, so for those undo removes every empty
+  folder on the paths the apply touched.
+- With `--verify`, the number of runs that `/learn` shows when it starts is now a true
+  maximum. Before, it left out the library test when the library was empty at the start,
+  although the job's own tasks can add the entries that the test needs.
+- A `models.json` or `settings.json` in your pi config that is not valid now stops `/learn`
+  when it starts, and the message names the file. Before, the job failed later with a bare
+  JSON error.
+- `/learn undo`, `/learn stop`, `/learn help` and `/learn model` run with one Enter. Before,
+  the first Enter only accepted the completion menu.
+
 ## [0.1.0] - 2026-11-19
 
 First release.
