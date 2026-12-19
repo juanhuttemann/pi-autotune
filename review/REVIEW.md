@@ -306,3 +306,48 @@ presented them as user skills. Fix: `ValidateOpts.ownedSkills` exempts
 previously-installed skills from the collision check, and the installed-context
 line lists only skills not owned by the tool. Regression test added (44 tests).
 Also updated autotune-loop SKILL.md quirks.
+
+## Round 8 — 2026-12-19
+
+Task: new `review/tasks/t8` — Go `hexconv` package (ToHex/ParseHex) with a hidden probe-test
+grader. Job `job17` (`job-2026-12-19T10-09-23`), ~8 min, clean end-to-end, no extension
+errors, no fallback, validator rejected nothing (first try), library 8 entries, backup
+`2026-12-19T10-17-30`.
+
+Findings:
+- Fixture mishap: the t8 workspace shipped the *fixed* implementation (my bug-reintroduction
+  step was run and then restored) while `task.md` said the suite was failing. The job therefore
+  ran as a premise-conflict task: the reference run invented two phantom fixes; both
+  rule-bearing runs reported "the suite is already green" and edited only demonstrated
+  deviations. It produced two new APPEND rules: (a) green-baseline premise conflict handling,
+  (b) re-read/compile after an edit (a duplicated leftover block was caught that way).
+  Keep the workspace as-is (it is a useful premise-conflict fixture) or rebuild the buggy
+  variant in a future round.
+- `bench17` (5 tasks × 3 arms × 2 runs, 10694s incl. one ~1h45m environment suspend):
+  baseline 98.3% (140/142) · installed overlay 99.1% (141/142) · v7 arm 100% (142/142).
+  `current` and `v7` were the same content, so the 1-check spread is pure noise.
+  Remaining failures are the known ones: `b13-cron` MON-1 accepted, `b6-docspec` KeyError.
+- Bench now reports tool calls and tool errors per arm (`review/bench.ts`).
+- Five new bench tasks under `review/bench/`: b14-roman, b15-patch-apply (unified-diff
+  apply: baseline 4/15, 0/1 crash, 15/15 — high variance, genuinely hard), b16-intervals,
+  b17-template, b18-gitignore (all 100% baseline: qwen-35b is very strong at these spec
+  tasks; only byte-exact diff semantics produced variance). Validated every new check
+  against a reference implementation.
+- Two long runs in bench17 were agent-side infinite bash loops in cron tests (checked with
+  `next_runs`), hitting the 900s worker timeout — not harness bugs. One 6418s "run" was the
+  environment suspended while the user was away (timers don't advance during suspend).
+
+### Retro
+
+1. Surprised: hard-sounding spec tasks (template, gitignore, intervals) are 100% for the
+   bare model; the long byte-exact diff-apply task is the only one with real variance.
+   The t8 run turned a fixture mistake into the most informative job of the session.
+2. Predicted wrong: expected the new tasks to be hard; the model is simply strong. The
+   harness effect stays within noise on these benchmarks.
+3. Slower than needed: full 12-task 3-arm runs (~90 min) and 5-task 3-arm runs (~1h).
+   Use `--only b15-patch-apply` for targeted runs and 2 arms.
+
+### Next
+
+Add more variance-producing tasks (long, byte-exact specs) or accept that qwen-35b is near
+ceiling on these; run `/learn` on a fresh task shape next (session replay is still unused).
