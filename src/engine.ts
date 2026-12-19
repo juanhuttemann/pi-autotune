@@ -268,7 +268,7 @@ export class Job {
 			"",
 			`- packages/extensions loaded: ${pkNames.join(", ") || "none"}`,
 			`- defaultThinkingLevel: ${settings.defaultThinkingLevel ?? "default"}`,
-			`- other skills already available: ${[...this.existingSkills].sort().join(", ") || "none"}`,
+			`- other skills already available: ${[...this.existingSkills].filter((s) => !skillNames(this.d.owned).includes(s)).sort().join(", ") || "none"}`,
 			`- the user's own APPEND_SYSTEM.md: ${existsSync(join(this.snap, "APPEND_SYSTEM.md")) ? "yes, copied here as APPEND_SYSTEM.md" : "none"}`,
 			"",
 			"The tools the agent actually had are visible in the rollouts' [ACTION] lines.",
@@ -292,7 +292,11 @@ export class Job {
 	}
 
 	private validateTree(tree: Tree): string[] {
-		return validate(tree, { forbidden: this.forbidden, existingSkills: this.existingSkills, alwaysOnMax: this.d.config.alwaysOnMax });
+		// Skills this tool installed earlier are stripped before each install, so re-proposing
+		// one is legitimate; only the user's own skills collide (job16 dropped overlay skills
+		// it believed the user owned, leaving APPEND rules pointing at nothing).
+		const ownedSkills = new Set(skillNames(this.d.owned));
+		return validate(tree, { forbidden: this.forbidden, existingSkills: this.existingSkills, ownedSkills, alwaysOnMax: this.d.config.alwaysOnMax });
 	}
 
 	/** One agentic editing session on the improver model, with one validator retry. */

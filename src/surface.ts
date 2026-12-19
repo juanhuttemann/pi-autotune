@@ -28,6 +28,8 @@ export interface ValidateOpts {
 	forbidden: Set<string>;
 	/** Skills the user's pi already has (outside the overlay this tool owns). */
 	existingSkills: Set<string>;
+	/** Skills this tool installed earlier; re-proposing one is allowed, not a collision. */
+	ownedSkills?: Set<string>;
 	alwaysOnMax: number;
 }
 
@@ -63,7 +65,8 @@ export function validate(tree: Tree, o: ValidateOpts): string[] {
 			errs.push(`skills/${name}/SKILL.md: frontmatter \`name:\` must be \`${name}\``);
 		if (!/^description:\s*\S/m.test(fm[1])) errs.push(`skills/${name}/SKILL.md: frontmatter needs \`description:\``);
 		if (!always.includes(name)) errs.push(`skill \`${name}\` has no trigger line in APPEND_SYSTEM.md, so it would rarely be used`);
-		if (o.existingSkills.has(name)) errs.push(`skill \`${name}\` collides with a skill the user's pi already has`);
+		if (o.existingSkills.has(name) && !o.ownedSkills?.has(name))
+			errs.push(`skill \`${name}\` collides with a skill the user's pi already has`);
 		for (const m of new Set([...text.matchAll(PATH_REF)].map((x) => x[1])))
 			if (!(`skills/${name}/${m}` in tree)) errs.push(`skills/${name}/SKILL.md references \`${m}\`, which is not in skills/${name}/`);
 	}

@@ -35,6 +35,17 @@ test("validator: a well-formed overlay passes", () => {
 	assert.deepEqual(validate(t, V), []);
 });
 
+test("validator: a skill this tool installed before is not a collision (job16 regression)", () => {
+	const t = { "APPEND_SYSTEM.md": "Use the `audit-data` skill when auditing exports.", "skills/audit-data/SKILL.md": skill("audit-data") };
+	// The owned overlay's skills are also in existingSkills (refreshSkills adds them);
+	// without ownedSkills the re-proposal was rejected and job16 dropped its own skills.
+	const both = { ...V, existingSkills: new Set(["audit-data"]), ownedSkills: new Set(["audit-data"]) };
+	assert.deepEqual(validate(t, both), []);
+	// A skill only the user has is still a collision.
+	const onlyUser = { ...V, existingSkills: new Set(["audit-data"])};
+	assert.ok(validate(t, onlyUser).some((e) => e.includes("collides with a skill")));
+});
+
 test("validator: structure, portability and generality errors", () => {
 	const errs = validate(
 		{
