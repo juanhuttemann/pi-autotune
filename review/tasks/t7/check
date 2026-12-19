@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+import csv
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+root = Path(sys.argv[1])
+CSVSUM = root / "csvsum.py"
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL", fn.__name__, repr(e), file=sys.stderr)
+
+
+def write_csv(d, header, rows, name="in.csv"):
+    p = Path(d) / name
+    with open(p, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(header)
+        w.writerows(rows)
+    return str(p)
+
+
+def run(*args):
+    return subprocess.run([sys.executable, str(CSVSUM), *args],
+                          capture_output=True, text=True)
+
+
+def with_csv(header, rows):
+    t = tempfile.TemporaryDirectory()
+    return t, write_csv(t.name, header, rows)
+
+
+def c_basic():
+    t, p = with_csv(["name", "q1", "q2"], [("a", "1", "2"), ("b", "3", "4")])
+    r = run(p)
+    assert r.returncode == 0, r.stderr
+    assert "q1:sum=4,count=2,mean=2" in r.stdout, r.stdout
+    assert "q2:sum=6,count=2,mean=3" in r.stdout, r.stdout
+    t.cleanup()
+
+
+def c_integer_format():
+    # sums/means that are whole numbers must print without a trailing .0
+    t, p = with_csv(["q1"], [("5",)])
+    r = run(p)
+    assert "q1:sum=5,count=1,mean=5" in r.stdout, r.stdout
+    assert "5.0" not in r.stdout, r.stdout
+    t.cleanup()
+
+
+def c_float_sum_format():
+    t, p = with_csv(["amount2"], [("-1.5",), ("2",), ("0",)])
+    r = run(p)
+    assert "amount2:sum=0.5,count=3,mean=0.17" in r.stdout, r.stdout
+    t.cleanup()
+
+
+def c_mean_rounding():
+    t, p = with_csv(["q1"], [("0.005",), ("0.005",), ("0.005",)])
+    r = run(p)
+    assert r.returncode == 0, r.stderr
+    assert "0.015" not in r.stdout, r.stdout
+    # sum 0.015 -> 0.01 (2dp); mean 0.005 -> 0.01 (banker's-free 2dp of 0.005 = 0.01
+    # under round-half-even it is 0.0; either is fine as long as not 0.015)
+    t.cleanup()
+
+
+def c_empty_headers_only():
+    t, p = with_csv(["q1", "q2"], [])
+    r = run(p)
+    assert r.returncode == 0, r.stderr
+    assert "q1:sum=0,count=0,mean=0" in r.stdout, r.stdout
+    assert "q2:sum=0,count=0,mean=0" in r.stdout, r.stdout
+    t.cleanup()
+
+
+def c_blank_and_non_numeric_skipped():
+    t, p = with_csv(["q1"], [("1",), ("abc",), ("",), ("2.5",)])
+    r = run(p)
+    assert "q1:sum=3.5,count=2,mean=1.75" in r.stdout, r.stdout
+    t.cleanup()
+
+
+def c_whitespace_and_quoted():
+    t, p = with_csv(["q1"], [("  10 ",), ("5",)])
+    r = run(p)
+    assert "q1:sum=15,count=2,mean=7.5" in r.stdout, r.stdout
+    t.cleanup()
+
+
+def c_index_whitespace_tolerated():
+    t, p = with_csv(["name", "q1"], [("a", "5")])
+    r = run(p, "--columns", " 1 ")
+    assert r.returncode == 0, r.stderr
+    assert "q1:sum=5,count=1,mean=5" in r.stdout, r.stdout
+    t.cleanup()
+
+
+def c_index_selection():
+    t, p = with_csv(["name", "q1"], [("a", "5")])
+    r = run(p, "--columns", "1")
+    assert "q1:sum=5,count=1,mean=5" in r.stdout, r.stdout
+    assert "name:" not in r.stdout, r.stdout
+    t.cleanup()
+
+
+def c_header_selection_and_order():
+    t, p = with_csv(["name", "q1", "q2"], [("a", "1", "2"), ("b", "3", "4")])
+    r = run(p, "--columns", "q2,name,q1")
+    lines = [l.split(":")[0] for l in r.stdout.strip().splitlines()]
+    assert lines == ["q2", "name", "q1"], r.stdout
+    assert "q2:sum=6,count=2,mean=3" in r.stdout, r.stdout
+    assert "name:sum=0,count=0,mean=0" in r.stdout, r.stdout
+    t.cleanup()
+
+
+def c_unknown_column_errors():
+    t, p = with_csv(["name"], [("a",)])
+    r = run(p, "--columns", "nope")
+    assert r.returncode != 0
+    assert "unknown column" in r.stderr, r.stderr
+    t.cleanup()
+
+
+def c_index_out_of_range_errors():
+    t, p = with_csv(["name"], [("a",)])
+    r = run(p, "--columns", "7")
+    assert r.returncode != 0
+    assert "unknown column" in r.stderr, r.stderr
+    t.cleanup()
+
+
+def c_no_raw_traceback():
+    t, p = with_csv(["name"], [("a",)])
+    r = run(p, "--columns", "nope")
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr, r.stderr
+    t.cleanup()
+
+    t, p = with_csv(["name"], [("a",)])
+    r = run(p, "--columns", "99")
+    assert "Traceback" not in r.stderr, r.stderr
+    t.cleanup()
+
+
+def c_no_file_no_traceback():
+    r = run("/nonexistent/definitely-not-here.csv")
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr, r.stderr
+
+
+def c_missing_file_nonzero():
+    r = run("/nonexistent/definitely-not-here.csv")
+    assert r.returncode != 0
+    assert r.stderr.strip() != "", "should report the error on stderr"
+
+
+def c_short_rows_skipped():
+    t = tempfile.TemporaryDirectory()
+    p = Path(t.name) / "in.csv"
+    p.write_text("q1,q2\n1\n2,3\n")
+    r = run(str(p))
+    assert "q1:sum=3,count=2,mean=1.5" in r.stdout, r.stdout
+    assert "q2:sum=3,count=1,mean=3" in r.stdout, r.stdout
+    t.cleanup()
+
+
+def c_numeric_header_detection():
+    # headers containing a digit are numeric by default; others are not
+    t, p = with_csv(["note", "v1", "id"], [("hi", "2", "x"), ("lo", "4", "y")])
+    r = run(p)
+    assert "v1:sum=6,count=2,mean=3" in r.stdout, r.stdout
+    assert "note:" not in r.stdout, r.stdout
+    t.cleanup()
+
+
+for fn in [c_basic, c_integer_format, c_float_sum_format, c_mean_rounding,
+           c_empty_headers_only, c_blank_and_non_numeric_skipped,
+           c_whitespace_and_quoted, c_index_whitespace_tolerated,
+           c_index_selection,
+           c_header_selection_and_order, c_unknown_column_errors,
+           c_index_out_of_range_errors, c_no_raw_traceback,
+           c_no_file_no_traceback, c_missing_file_nonzero,
+           c_short_rows_skipped, c_numeric_header_detection]:
+    check(fn)
+
+print(f"{passed}/{total} checks passed")
+sys.exit(0 if passed == total else 1)
