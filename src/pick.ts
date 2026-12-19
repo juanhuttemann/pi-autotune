@@ -23,9 +23,19 @@ export function resolveModelId(registry: { find(provider: string, id: string): {
 	if (i > 0) {
 		const head = m.slice(0, i);
 		const rest = m.slice(i + 1);
-		tries.push([head, rest]); // provider/id
+		// The registry's find() caches a miss: probing a wrong split first can poison the
+		// right one (observed: find(prov, "prov/id") returning null made the following
+		// find(prov, "id") miss too). Order tries so the form that matches the registry's
+		// real id goes first: when the rest starts with "provider/", that is the id the
+		// registry holds (pi 1.8 models.json), so try it before the naive split.
 		const j = rest.indexOf("/");
-		if (j > 0) tries.push([head, rest.slice(0, j) + "/" + rest.slice(j + 1)]); // doubled provider folded into the id
+		const idCarriesProvider = j > 0 && rest.slice(0, j) === head;
+		if (idCarriesProvider) {
+			tries.push([head, rest]); // registry id is "provider/id": find(provider, "provider/id")
+			tries.push([head, rest.slice(j + 1)]); // config doubled the provider: find(provider, "id")
+		} else {
+			tries.push([head, rest]);
+		}
 	}
 	for (const [provider, id] of tries) {
 		const found = registry.find(provider, id);

@@ -514,14 +514,19 @@ test("normalizeModelId: bare id, provider/id, thinking suffix — never doubled"
 
 test("resolveModelId: registry ids that carry the provider, doubled config ids", () => {
 	// pi 1.8 models.json can have ids like "arc-inference/qwen4-…" inside provider "arc-inference";
-	// old pi-autotune configs doubled the provider. Both must resolve.
+	// old pi-autotune configs doubled the provider. Both must resolve, and a find() miss must
+	// never poison a later find() (the registry caches misses): try the likely form first.
+	const calls: string[] = [];
 	const reg = {
-		find: (provider: string, id: string) =>
-			provider === "arc-inference" && id === "arc-inference/qwen4-35b-a3b-unlocked" ? { provider, id, baseUrl: "https://x/v1" } : undefined,
+		find: (provider: string, id: string) => {
+			calls.push(`${provider}|${id}`);
+			return provider === "arc-inference" && id === "arc-inference/qwen4-35b-a3b-unlocked" ? { provider, id, baseUrl: "https://x/v1" } : undefined;
+		},
 	};
 	const m = resolveModelId(reg, "arc-inference/arc-inference/qwen4-35b-a3b-unlocked");
 	assert.equal(m?.provider, "arc-inference");
 	assert.equal(m?.id, "arc-inference/qwen4-35b-a3b-unlocked");
+	assert.equal(calls[0], "arc-inference|arc-inference/qwen4-35b-a3b-unlocked", "the id-that-carries-provider form is tried first");
 	assert.equal(resolveModelId(reg, "nope/nope"), undefined);
 	assert.equal(resolveModelId(reg, "arc-inference"), undefined, "no slash means nothing to try");
 });
