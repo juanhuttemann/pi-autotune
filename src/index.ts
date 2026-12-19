@@ -223,7 +223,18 @@ export default function (pi: ExtensionAPI) {
 				const m = config[role];
 				if (!m) continue; // worker defaults to the session model; nothing to check yet
 				const model = resolveModelId(ctx.modelRegistry, m);
-				if (!model) return void ctx.ui.notify(`Model ${m} is not available. Check /model, or edit ${join(p.state, "config.json")}.`, "error");
+				if (!model) {
+					// Diagnose, don't guess: the registry state that made this fail goes in the
+					// notification so the next bug report is actionable.
+					let diag = "";
+					try {
+						const av = ctx.modelRegistry.getAvailable().map((x: { provider: string; id: string }) => `${x.provider}|${x.id}`);
+						diag = ` [available: ${av.join(", ")}]`;
+					} catch {
+						/* diagnostics must not mask the real error */
+					}
+					return void ctx.ui.notify(`Model ${m} is not available${diag}. Check /model, or edit ${join(p.state, "config.json")}.`, "error");
+				}
 				if (model.baseUrl && !routes.some((r) => r.provider === model.provider)) routes.push({ provider: model.provider, baseUrl: model.baseUrl });
 				// Never assume a server can take parallel requests: local ones get 1. Cloud APIs
 				// get 4. Both are shown when /learn starts and can be changed in the config.

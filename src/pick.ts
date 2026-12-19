@@ -17,29 +17,37 @@ export function splitModelId(m: string): [string, string] {
  * (models.json entries with ids like "arc-inference/qwen4-..."), so find() must be tried
  * with every split, and the true provider comes from the matched model, not the string.
  */
-export function resolveModelId(registry: { find(provider: string, id: string): { provider: string; id: string; baseUrl?: string } | undefined }, m: string): { provider: string; id: string; baseUrl?: string } | undefined {
+export function resolveModelId(
+	registry: {
+		find(provider: string, id: string): { provider: string; id: string; baseUrl?: string } | undefined;
+		getAvailable?(): Array<{ provider: string; id: string; baseUrl?: string }>;
+	},
+	m: string,
+): { provider: string; id: string; baseUrl?: string } | undefined {
 	const tries: Array<[string, string]> = [];
 	const i = m.indexOf("/");
 	if (i > 0) {
 		const head = m.slice(0, i);
 		const rest = m.slice(i + 1);
-		// The registry's find() caches a miss: probing a wrong split first can poison the
-		// right one (observed: find(prov, "prov/id") returning null made the following
-		// find(prov, "id") miss too). Order tries so the form that matches the registry's
-		// real id goes first: when the rest starts with "provider/", that is the id the
-		// registry holds (pi 1.8 models.json), so try it before the naive split.
+		// pi 1.8 models.json entries can carry the provider in the model id itself
+		// (provider "arc-inference", id "arc-inference/qwen4-…"). Depending on the
+		// session the registry may be keyed by the stripped id or the prefixed id, so
+		// try every reading of the string, and finally scan by qualified name.
+		tries.push([head, rest]); // id is bare: find("arc-inference", "qwen4-…")
+		tries.push([head, m]); // id carries the provider: find("arc-inference", "arc-inference/qwen4-…")
 		const j = rest.indexOf("/");
-		const idCarriesProvider = j > 0 && rest.slice(0, j) === head;
-		if (idCarriesProvider) {
-			tries.push([head, rest]); // registry id is "provider/id": find(provider, "provider/id")
-			tries.push([head, rest.slice(j + 1)]); // config doubled the provider: find(provider, "id")
-		} else {
-			tries.push([head, rest]);
-		}
+		if (j > 0) tries.push([head, rest.slice(j + 1)]); // doubled provider in an old config
 	}
 	for (const [provider, id] of tries) {
 		const found = registry.find(provider, id);
 		if (found) return found;
+	}
+	try {
+		const all = registry.getAvailable?.() ?? [];
+		const hit = all.find((x) => `${x.provider}/${x.id}` === m || x.id === m);
+		if (hit) return hit;
+	} catch {
+		/* a registry without getAvailable: nothing more to try */
 	}
 	return undefined;
 }
