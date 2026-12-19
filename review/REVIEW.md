@@ -102,3 +102,43 @@ Library reuse path exercised: t2 reused and revised `t1`; both entries active af
 
 Run a third task shape (e.g. refactor or multi-file script with ties/edge cases) to
 verify the fixed gate accepts the updated consolidation and applies it.
+
+## Round 3 — 2026-12-19
+
+Task: new `review/tasks/t3` — refactor duplicated discount/tax logic in `src/cart.js`
+and `src/invoice.js` into shared `src/pricing.js`, existing tests pass unchanged.
+Job: `job12` (`job-2026-12-19T03-59-07`), ~3m40s, no lingering processes.
+
+### Findings
+
+1. **The hedge gate was still too broad** (round 2 fix only special-cased a few prose
+   shapes). Job12 notes were rejected despite supported components because evidence
+   prose contained:
+   - `t3/ lesson 4 records it as inert (no contrast) on refactor requests` → matched `no contrast`;
+   - `t3/ **Unsupported** lists ... as never triggered` → our `Unsupported` citation
+     stripper missed markdown bold `**Unsupported**`;
+   - `lists the parameterize branch ... as untested` → matched `untested`.
+   Result again: `fellBack: true`, report proposal `_None._` (though now correctly showing
+   the `FALLBACK (validator: ...)` prefix from round 2). Fixed by validating hedging only
+   in the **component field** (between the two `->` arrows), where it describes what is
+   kept; evidence prose mentioning dropped/unsupported material is free. Regression tests
+   now use the actual job12 notes plus a component-field hedge that must still reject.
+2. Everything else in job12 looked healthy: reference/propose/probe/compose/check/reflect
+   all completed; t3 reused and revised both `t1` and `t2`; workspace diffs were clean;
+   report was emitted and driver exited promptly. The only blocker to a useful installed
+   proposal was the notes validator falling back.
+3. `fellBack` surfaced properly in report via the round 2 marker fix, proving that fix.
+
+### Retro
+
+1. Surprised: free-form evidence will always find new ways to mention the very words the
+   hedge regex looks for; balancing prose semantics with a regex was the wrong layer.
+2. Predicted wrong: round 2's negation/citation exceptions were a band-aid. The skill's
+   fallback check still helped us immediately identify job12 as a false fallback.
+3. Slower than needed: one full extra job (~3m40) was spent verifying a still-broken gate.
+   Validator fix should have been scoped to the component field from the start.
+
+### Next
+
+Run a fourth task shape (feature addition with edge cases) to confirm the gate accepts
+the consolidation and the proposal actually installs.

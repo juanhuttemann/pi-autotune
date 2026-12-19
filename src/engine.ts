@@ -636,32 +636,17 @@ const VERBS = new Set(["kept", "merged", "generalized", "dropped"]);
 const HEDGE = /\b(plausible|untested|unsupported|unverified|speculative|without (?:a |any )?(?:rollout )?contrast|no (?:rollout )?contrast|not (?:yet )?(?:tested|exercised|observed))\b/i;
 
 /**
- * A hedge counts against a kept line only when it describes the component. Evidence may
- * legitimately mention what was *not* installed (e.g. "replaced the unsupported caveat",
- * "t2/ Unsupported lists every untested sub-clause"), and rejecting those citations caused
- * correct consolidations to fall back to the old harness.
+ * A hedge counts against a kept line only when it describes the component (the field
+ * between the first and second arrows). Evidence legitimately mentions material that was
+ * not installed ("replaced the unsupported caveat", "t3/ **Unsupported** lists ...",
+ * "inert (no contrast) here"), and scanning prose rejected correct consolidations and
+ * silently fell back to the old harness in job11 and job12.
  */
 function keptHedge(line: string): string | null {
 	const parts = line.split(/\s*->\s*/);
-	// The component is between the first and second arrows; if the line is malformed the
-	// whole line is a component and gets the strict check.
 	const component = parts.length >= 3 ? parts[1] : line;
-	const onComponent = HEDGE.exec(component);
-	if (onComponent) return onComponent[0];
-	const evidence = parts.slice(2).join(" -> ");
-	// Strip library-section citations and descriptions of sub-parts explicitly listed as
-	// unsupported: those words are about dropped material, not about this component.
-	const cleaned = evidence
-		.replace(/\bt[\w.-]*\/\s*Unsupported\b/gi, "")
-		.replace(/\b(?:plausible|untested|unsupported|unverified|speculative)\s+(?:sub-?clauses?|clauses?|parts?|fragments?|guardrails?|components?)\b/gi, "");
-	for (const clause of cleaned.split(/[;,]/)) {
-		const m = HEDGE.exec(clause);
-		if (!m) continue;
-		const before = clause.slice(0, m.index);
-		if (/\b(?:instead of|rather than|no longer|without|never|not)\b[^.;]*$/i.test(before)) continue;
-		return m[0];
-	}
-	return null;
+	const h = HEDGE.exec(component);
+	return h ? h[0] : null;
 }
 
 /**

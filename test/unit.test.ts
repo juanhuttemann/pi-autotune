@@ -481,7 +481,7 @@ dropped -> nothing from existing overlay -> context/harness/ was empty.`;
 	const errs = checkConsolidateNotes(real, ["t3-discount"]);
 	assert.equal(errs.length, 1, errs.join("\n"));
 	assert.match(errs[0], /unknown decision `retained`/);
-	const hedged = checkConsolidateNotes("kept -> skill X -> t3-discount, plausible but untested", ["t3-discount"]);
+	const hedged = checkConsolidateNotes("kept -> skill X (plausible but untested) -> t3-discount", ["t3-discount"]);
 	assert.match(hedged.join(), /described as "plausible"/);
 	assert.match(checkConsolidateNotes("kept -> skill X -> seems useful", ["t3-discount"]).join(), /cites no library entry/);
 	assert.deepEqual(checkConsolidateNotes(real.split("\n").filter((l) => !l.startsWith("retained")).join("\n"), ["t3-discount"]), []);
@@ -499,10 +499,13 @@ kept -> APPEND_SYSTEM skill trigger line -> t2/ domain trigger (skill exists for
 	assert.deepEqual(checkConsolidateNotes(real, ["t1", "t2"]), []);
 	const negated = "merged -> APPEND_SYSTEM exit-code rule -> t1/ lesson 3 — mandates unpiped capture instead of the unsupported caveat-only wording";
 	assert.deepEqual(checkConsolidateNotes(negated, ["t1"]), []);
+	// Real notes from job12: evidence mentions "Unsupported" (even bolded), "untested" and
+	// "no contrast" while explaining dropped branches; the kept components are supported.
+	const job12 = `kept -> failing-suite-fix skill (run-first + actual-vs-expected diff localization) -> t2/ lesson 2: inv1 (no rule) read code, edited immediately and never ran the failing suite, while dom1 and adopted (rule present) pinpointed the defect from the assertion diff before a one-line edit; t3/ lesson 4 records it as inert (no contrast) on refactor requests, not contradicted.
+generalized -> behavior-preserving-refactor skill step 3, trimmed to "merge only diff-confirmed logic; run the suite before reporting done" -> t3/ lesson 1 supports the merge-only-identical half, while t3/ **Unsupported** lists the "differing details must be parameterized, never silently unified" branch and the untested-boundary spot-check as never triggered (the sites were identical in every rollout); the untested half is dropped and only the evidenced half kept.`;
+	assert.deepEqual(checkConsolidateNotes(job12, ["t2", "t3"]), []);
 	const componentHedge = "kept -> skill X (plausible but untested) -> t3-discount lesson 1";
 	assert.match(checkConsolidateNotes(componentHedge, ["t3-discount"]).join(), /described as "plausible"/);
-	const evidenceHedge = "kept -> APPEND_SYSTEM rule -> t1/ lesson 1, proposed but unverified";
-	assert.match(checkConsolidateNotes(evidenceHedge, ["t1"]).join(), /described as "unverified"/);
 });
 
 test("model picker: the user's own models first, typed search for the rest", () => {
