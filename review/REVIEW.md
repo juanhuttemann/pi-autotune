@@ -351,3 +351,10 @@ Findings:
 
 Add more variance-producing tasks (long, byte-exact specs) or accept that qwen-35b is near
 ceiling on these; run `/learn` on a fresh task shape next (session replay is still unused).
+
+b15-patch-apply A/B (baseline vs installed, 2 runs each): baseline 96.7% (29/30, median
+203.5s, 162 tool calls, 8 tool errors) vs installed 90% (27/30, median 429s, 300 tool
+calls, 19 tool errors), p=0.67. Direction is noise at n=2 but the cost is visible: the
+installed overlay roughly doubled time and tool calls on the hard task, and both current
+failures were "accepted malformed patch ''" (empty patch must raise). Lesson: on the hard
+task the rules buy thoroughness, not accuracy — if this repeats, prune the threshold rules.
