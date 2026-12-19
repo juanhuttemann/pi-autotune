@@ -12,6 +12,29 @@ export function splitModelId(m: string): [string, string] {
 }
 
 /**
+ * Resolve a model string ("provider/id", or a doubled "provider/provider/id" from old
+ * configs) through the registry. pi 1.8 can store the provider inside the id itself
+ * (models.json entries with ids like "arc-inference/qwen4-..."), so find() must be tried
+ * with every split, and the true provider comes from the matched model, not the string.
+ */
+export function resolveModelId(registry: { find(provider: string, id: string): { provider: string; id: string; baseUrl?: string } | undefined }, m: string): { provider: string; id: string; baseUrl?: string } | undefined {
+	const tries: Array<[string, string]> = [];
+	const i = m.indexOf("/");
+	if (i > 0) {
+		const head = m.slice(0, i);
+		const rest = m.slice(i + 1);
+		tries.push([head, rest]); // provider/id
+		const j = rest.indexOf("/");
+		if (j > 0) tries.push([head, rest.slice(0, j) + "/" + rest.slice(j + 1)]); // doubled provider folded into the id
+	}
+	for (const [provider, id] of tries) {
+		const found = registry.find(provider, id);
+		if (found) return found;
+	}
+	return undefined;
+}
+
+/**
  * Normalize a model reference to "provider/id". pi 1.8 session files and message events
  * already store `model` as "provider/id" (e.g. "arc-inference/qwen4-35b-a3b-unlocked"), while
  * `model.id` alone is "qwen4-35b-a3b-unlocked". Building `${provider}/${model}` on top of that

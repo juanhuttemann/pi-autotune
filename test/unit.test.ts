@@ -11,7 +11,7 @@ import { parseArgs } from "../src/args.ts";
 import { renderProgress } from "../src/widget.ts";
 import { rankModels, renderPicker } from "../src/picker.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { familiarModels, normalizeModelId, searchModels } from "../src/pick.ts";
+import { familiarModels, normalizeModelId, resolveModelId, searchModels } from "../src/pick.ts";
 import { checkConsolidateNotes } from "../src/engine.ts";
 import type { Paths } from "../src/config.ts";
 import { leakHits, parseEvents } from "../src/events.ts";
@@ -510,6 +510,20 @@ test("normalizeModelId: bare id, provider/id, thinking suffix — never doubled"
 	assert.equal(normalizeModelId("vllm", "openai/gpt:high"), "openai/gpt");
 	assert.equal(normalizeModelId(undefined, "q"), null);
 	assert.equal(normalizeModelId("vllm", undefined), null);
+});
+
+test("resolveModelId: registry ids that carry the provider, doubled config ids", () => {
+	// pi 1.8 models.json can have ids like "arc-inference/qwen4-…" inside provider "arc-inference";
+	// old pi-autotune configs doubled the provider. Both must resolve.
+	const reg = {
+		find: (provider: string, id: string) =>
+			provider === "arc-inference" && id === "arc-inference/qwen4-35b-a3b-unlocked" ? { provider, id, baseUrl: "https://x/v1" } : undefined,
+	};
+	const m = resolveModelId(reg, "arc-inference/arc-inference/qwen4-35b-a3b-unlocked");
+	assert.equal(m?.provider, "arc-inference");
+	assert.equal(m?.id, "arc-inference/qwen4-35b-a3b-unlocked");
+	assert.equal(resolveModelId(reg, "nope/nope"), undefined);
+	assert.equal(resolveModelId(reg, "arc-inference"), undefined, "no slash means nothing to try");
 });
 
 test("progress widget: readable, fits the width, compact when narrow, no internal labels", () => {

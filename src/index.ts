@@ -5,7 +5,7 @@ import { type Args, parseArgs, USAGE } from "./args.ts";
 import { type Config, loadConfig, loadInstalled, paths, saveConfig } from "./config.ts";
 import { Job, STAGES, type TaskSummary } from "./engine.ts";
 import { install, undo } from "./install.ts";
-import { familiarModels, normalizeModelId, searchModels, splitModelId } from "./pick.ts";
+import { familiarModels, normalizeModelId, resolveModelId, searchModels, splitModelId } from "./pick.ts";
 import { type PickerState, rankModels, renderPicker } from "./picker.ts";
 import { CHILD_ENV } from "./pi.ts";
 import { Library } from "./library.ts";
@@ -218,30 +218,18 @@ export default function (pi: ExtensionAPI) {
 			}
 			const routes: Array<{ provider: string; baseUrl: string }> = [];
 			for (const role of ["worker", "improver"] as const) {
-				let m = config[role];
+				const m = config[role];
 				if (!m) continue; // worker defaults to the session model; nothing to check yet
-				const [prov, ...rest] = splitModelId(m);
-				// A doubled "provider/provider/id" in an old config: find takes the provider as
-				// the first segment, so retry with the second half as the id, and adopt the fix.
-				let model = ctx.modelRegistry.find(prov, rest.join("/"));
-				if (!model && rest.join("/").includes("/")) {
-					const [p2, ...r2] = splitModelId(rest.join("/"));
-					const m2 = ctx.modelRegistry.find(p2, r2.join("/"));
-					if (m2) {
-						model = m2;
-						m = `${p2}/${r2.join("/")}`;
-					}
-				}
-				if (!model) return void ctx.ui.notify(`Model ${config[role]} is not available. Check /model, or edit ${join(p.state, "config.json")}.`, "error");
-				// A config written before model ids were normalized may carry a doubled
-				// "provider/provider/id": repair it once so the job (and future runs) use the real id.
+				// pi 1.8 registry ids may themselves carry the provider ("arc-inference/qwen4-…"),
+				// and old configs may double it. Try every split; the registry decides.
+				const model = resolveModelId(ctx.modelRegistry, m);
+				if (!model) return void ctx.ui.notify(`Model ${m} is not available. Check /model, or edit ${join(p.state, "config.json")}.`, "error");
 				const fixed = normalizeModelId(model.provider, model.id);
 				if (fixed) config[role] = fixed;
-				const realProv = model.provider;
-				if (model.baseUrl && !routes.some((r) => r.provider === realProv)) routes.push({ provider: realProv, baseUrl: model.baseUrl });
+				if (model.baseUrl && !routes.some((r) => r.provider === model.provider)) routes.push({ provider: model.provider, baseUrl: model.baseUrl });
 				// Never assume a server can take parallel requests: local ones get 1. Cloud APIs
 				// get 4. Both are shown when /learn starts and can be changed in the config.
-				if (config.concurrency[realProv] === undefined) config.concurrency[realProv] = !model.baseUrl || looksLocal(model.baseUrl) ? 1 : 4;
+				if (config.concurrency[model.provider] === undefined) config.concurrency[model.provider] = !model.baseUrl || looksLocal(model.baseUrl) ? 1 : 4;
 			}
 			saveConfig(p, config);
 			// After the repair pass above: the ids the job actually runs with.
