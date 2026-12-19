@@ -245,3 +245,52 @@ Benchmark-driven lean rewrite:
 Add deterministic validation-quality coverage (mixed syntax/type parser cases) with
 enough runs to move the pooled p-value; evaluate prompt/skill changes only through
 `review/bench.ts` before installing; keep `/learn` proposals lean.
+
+## Round 7 — 2026-12-19
+
+Task: new `review/tasks/t7` — Python argparse CLI bug fix (`csvsum.py`): visible suite
+with 6 failures sharing two root causes (float accumulation formatting `5.0` vs `5`;
+naive CSV parsing that mangles quoted cells), hidden check with 17 rules incl. no raw
+tracebacks, index/name column selection, error handling.
+
+Job: `job16` (`job-2026-12-19T07-40-54`), ~8.5 min, clean end-to-end run, zero
+extension errors. Library 7 entries; t7 entry is a well-formed `test-suite-bug-fix`
+domain EXPERIENCE.md with evidence-tagged lessons.
+
+Findings:
+- Proposal rewrote APPEND to 6 longer rules and **removed both overlay skills**
+  (`new-api-contract`, `spec-conformance`) with the note that content "survives via
+  the installed skills". The installed skills were the overlay's own files — the
+  removal left rules that reference skills which are no longer installed. The skill
+  files still exist under `~/.pi/agent/skills/` (user-level), so they load anyway,
+  but the overlay intent was to own them; this is a consolidation judgement miss,
+  not a crash.
+- `fellBack: false` (validator clean), backup taken (`2026-12-19T07-48-08`), report
+  written, no leaks.
+- Accuracy A/B (`review/bench.ts`, 12 tasks × 3 runs/arm, 108 runs, 93 min):
+  baseline 97.8% (412/420, median 35.7s) · current(=v6 installed) 98.4% (413/420,
+  45.95s) · v6 arm identical to current — consistent. v6 ≥ baseline on aggregate and
+  wins on b1-csv-script, b4-subtle-refactor, b6-docspec, b9-json-patch; loses slightly
+  on b10/b12/b13. No significant pooled p (3 arms — bench only pools 2-arm runs).
+  Net: the job16 consolidation is accuracy-neutral-to-positive and much shorter than
+  job14's bloat; keep installed. b13-cron `MON-1` and b4 invoice-at-100 remain the
+  standing hard failures across all arms.
+- Bench now covers b1–b13 (12 tasks); earlier rounds only ran 4–5 of them. Full 3-arm
+  run is ~90 min — fine overnight, too slow mid-iteration; use `--only` subsets.
+
+## Retro
+
+1. Surprised: consolidator removed overlay skills it believed were user-installed
+   duplicates; the "already installed → drop" validator rule interacts badly with
+   overlay-owned files of the same name.
+2. Predicted wrong: expected the report to propose keeping skills; it proposed a
+   skill-free overlay. Also bench order is alphabetical-ish per task but arms rotate —
+   fine.
+3. Slower than needed: full 12-task × 3-arm benchmark (93 min) when a 4-task subset
+   would have answered the question faster.
+
+### Next
+
+Consider a consolidation-prompt guard: when the validator says a skill name is
+"already installed", the consolidator must distinguish *overlay-owned* from
+*user-installed* before dropping. Next round: session-based replay or a Go task.
