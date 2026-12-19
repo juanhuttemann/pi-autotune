@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Grader details now keep stderr alongside the JSON score line, so benchmark and
+  report failures show why a check failed instead of only the last JSON line.
+- Held-out verification progress stays on the `verify` step while the library
+  ablation runs internal training passes (no checklist rewind).
+- The pi child settle watcher now kills a finished-but-lingering process after 5s
+  instead of 60s; events are already on disk when `agent_settled` arrives.
+- Added a reusable accuracy benchmark (`review/bench.ts`) with held-out task folders
+  for comparing harness overlays against an empty baseline; consolidated the system
+  prompt/skills to a lean, task-agnostic rewrite.
 - `treeDiff` now emits GNU-compatible unified-diff hunk headers (",count" omitted for single
   lines, `0,0` for empty sides), so diffs fed to models and `git apply` are well-formed.
 - `/learn --verify` and `--runs` without a value are rejected instead of silently skipping

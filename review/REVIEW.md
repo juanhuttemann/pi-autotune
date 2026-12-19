@@ -175,3 +175,73 @@ Job: `job13` (`job-2026-12-19T04-03-40`), ~4m08s, driver exited promptly.
 Continue with a fresh task shape (e.g. session-based replay from a real pi session, or
 different language/CLI) and watch consolidation growth (always-on cap, skill validity,
 library reuse/retirement).
+
+## Round 5 — 2026-12-19
+
+Task: new `review/tasks/t6` — larger Python `shipping` package + README spec, visible
+tests pass but are explicitly incomplete; hidden check has 9 rules.
+Job: `job15` (`job-2026-12-19T04-57-50`), ~8m36s.
+
+Findings:
+- Pipeline completed end to end; applied APPEND + `skills/spec-conformance/SKILL.md`,
+  renamed `api-contract-implementation` back to `new-api-contract` (the installed skill
+  name collision issue), library now 6 entries; t4/t5 revised.
+- Discovered from job14's `--verify` run that the progress checklist rewound from
+  `verify` back to `reference/propose` during the library ablation because `trainTask`
+  stage callbacks overwrote `prog.stage`; fixed with a `verifying` guard.
+- Grader JSON branch discarded stderr (only `r.stdout` kept in `detail`), hiding check
+  failure reasons; fixed in `src/tasks.ts` + regression test.
+- Consolidator prompt updated to prefer lean overlays and rewrite skills concisely
+  without task-specific examples.
+- Settle watcher grace was 60s, adding up to a minute per run; reduced to 5s.
+
+## Round 6 — 2026-12-19
+
+Goal: answer "accuracy evidence is thin" with a reusable held-out benchmark and
+re-examine whether the accumulated harness actually helps.
+
+Built `review/bench.ts` and 12 held-out task folders under `review/bench/` with hidden
+checks (cleanliness, test-file integrity, spec edge cases, pipes/exit codes, refactor
+boundaries, JSON Pointer, SemVer, cron, etc.). Each task can run under `baseline`
+(empty overlay), `current` (installed) and arbitrary `--overlay name=file.json` arms,
+alternating order; reports per-task/pooled scores, p-value, time, skill reads, leaks.
+
+Initial result (5 tasks, 2 runs/arm):
+- empty baseline: **100% (10/10 runs, 116/116 checks)**
+- installed job14 harness (2,874-char APPEND + 80-line skill): **96.8% (8/10, 113/116)**,
+  slower median (28.2s vs 25.3s), 6 skill reads. Failures: subtle refactor boundary
+  unified; missing validation instead of ValueError. Bloat/over-triggering was suspect.
+
+Benchmark-driven lean rewrite:
+- job15 installed 3,698-char APPEND + 80-line + 66-line skills. A/B on b10-expense and
+  b13-cron showed empty baseline failing real checks (e.g. accepted `.5` money, left
+  `verify_spec.py`, accepted malformed `* * * * MON-1`), while a 2-rule minimal overlay
+  got 100% on both (25/25 checks).
+- A 4-rule + concise-skill v4 candidate over-verifed cron (>4 min, killed); rolling back
+  to concise v5 (APPEND 1,037 chars; skills 914/996 chars; narrow triggers) got
+  12/12 + 13/13 (25/25, median 78.7s).
+- Installed v5 as lean harness (backup `2026-12-19T06-03-45`).
+- Final paired benchmark (b10-expense + b13-cron, 2 runs/arm, 8 runs): baseline 95.8%
+  (48/50), installed v5 96.2% (48/50), pooled p=0.67. Per-task: b10 baseline 91.7% vs
+  v5 100% (p=.335); b13 baseline 100% vs v5 92.3% (both v5 runs accepted `MON-1`, a
+  validation edge; p=.335). Key honest takeaway: benchmark infrastructure now measures
+  accuracy/latency, but **no statistically significant net accuracy gain yet**; v5 is
+  much leaner/faster and removes task-specific skill examples, while parser validation
+  of mixed syntax remains a concrete target.
+
+### Retro
+
+1. Surprised: empty baseline is extremely strong (qwen 35b); adding prose/skills can
+   reduce accuracy and latency. One 60s settle-grace wait was hidden in every run.
+2. Predicted wrong: more rules/skills were assumed better; benchmarks showed the
+   opposite. v6 "test all forbidden malformed forms" made cron worse (84.6%, 170s), so
+   it was rejected; installed v5 was kept.
+3. Slower than needed: benchmark runs were 4x slower due 60s lingering children; grace
+   reduced to 5s. Also run small `--only` subsets during iteration, full suite for
+   release evidence.
+
+### Next
+
+Add deterministic validation-quality coverage (mixed syntax/type parser cases) with
+enough runs to move the pooled p-value; evaluate prompt/skill changes only through
+`review/bench.ts` before installing; keep `/learn` proposals lean.

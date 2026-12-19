@@ -63,14 +63,14 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 	const out = createWriteStream(r.eventsPath);
 	// Watch the event stream, not just process liveness: once pi reports agent_settled (or
 	// agent_end) its work is done, but the process can linger — a keep-alive connection, a
-	// child holding the pipe. runProc kills it after a grace period; the events are already
-	// on disk and parseEvents reads exactly those.
+	// child holding the pipe. runProc kills it after a short grace period; the events are
+	// already on disk and parseEvents reads exactly those.
 	const t0 = Date.now();
 	const proc = await runProc(cmd, args, {
 		cwd: r.cwd,
 		env,
 		timeoutMs: r.timeoutSec * 1000,
-		settle: { pattern: /"type":"agent_(settled|end)"/, graceMs: 60_000 },
+		settle: { pattern: /"type":"agent_(settled|end)"/, graceMs: 5_000 },
 		signal: r.signal,
 		stdoutFile: (c) => out.write(c),
 		maxCapture: 1,
