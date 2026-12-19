@@ -46,15 +46,26 @@ const bump = () => {
 };
 const send = (obj) => child.stdin.write(JSON.stringify(obj) + "\n");
 let settled = false;
+let exitTimer;
+const finishAfter = (ms, code) => {
+	if (settled || exitTimer) return;
+	exitTimer = setTimeout(() => done(code), ms);
+};
 const done = (code) => {
 	if (settled) return;
 	settled = true;
 	clearTimeout(idleTimer);
+	if (exitTimer) clearTimeout(exitTimer);
 	child.kill("SIGKILL");
 	process.exit(code);
 };
 
 let sawReport = false;
+// RPC emits the /learn command's prompt response immediately (the job runs in the
+// background) and sends the report as a custom message. There is no agent_settled after a
+// background command, so waiting for one left completed jobs alive for the full idle timeout.
+// The report is the completion marker; the short grace lets the Apply dialog finish first.
+const failureNotice = /^(\/learn failed:|Can't learn from this session:|Model .* is not available|No model selected|--verify tasks|This session isn't saved|Nothing to learn yet|Already learning in the background|Learning is still running)/;
 
 child.stdout.on("data", (c) => {
 	outBuf += c.toString();
@@ -89,8 +100,14 @@ child.stdout.on("data", (c) => {
 				send({ type: "extension_ui_response", id: ev.id, value: improver || "" });
 			}
 		}
-		if (ev.type === "message_end" && ev.message?.customType === "pi-autotune-report") sawReport = true;
-		if ((ev.type === "agent_settled" || ev.type === "agent_end") && sawReport) setTimeout(() => done(0), 3000);
+		if (ev.type === "message_end" && ev.message?.customType === "pi-autotune-report") {
+			sawReport = true;
+			finishAfter(5000, 0);
+		}
+		if ((ev.type === "agent_settled" || ev.type === "agent_end") && sawReport) finishAfter(3000, 0);
+		if (ev.type === "extension_ui_request" && ev.method === "notify" && ev.notifyType === "error" && failureNotice.test(ev.message ?? ""))
+			finishAfter(500, 2);
+		if (ev.type === "response" && ev.command === "prompt" && ev.success === false) finishAfter(500, 2);
 	}
 });
 
