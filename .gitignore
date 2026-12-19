@@ -1,3 +1,6 @@
 node_modules/
 *.log
 .DS_Store
+review/logs/
+review/tasks/*/workspace/
+review/tmp/
