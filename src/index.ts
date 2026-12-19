@@ -5,7 +5,7 @@ import { type Args, parseArgs, USAGE } from "./args.ts";
 import { type Config, loadConfig, loadInstalled, paths, saveConfig } from "./config.ts";
 import { Job, STAGES, type TaskSummary } from "./engine.ts";
 import { install, undo } from "./install.ts";
-import { familiarModels, normalizeModelId, resolveModelId, searchModels, splitModelId } from "./pick.ts";
+import { familiarModels, normalizeModelId, resolveModelId, searchModels } from "./pick.ts";
 import { type PickerState, rankModels, renderPicker } from "./picker.ts";
 import { CHILD_ENV } from "./pi.ts";
 import { Library } from "./library.ts";
@@ -199,15 +199,17 @@ export default function (pi: ExtensionAPI) {
 
 			// ---------------------------------------------------------------- one-time setup
 			const config = loadConfig(p);
-			// Old configs may carry doubled "provider/provider/id" model strings; repair before
-			// anything keys off them.
-			for (const role of ["worker", "improver"] as const) {
-				const v = config[role];
-				if (v) {
-					const [a, b] = splitModelId(v);
-					if (b.startsWith(`${a}/`)) config[role] = b;
-				}
-			}
+			// pi 1.8 registry ids may themselves carry the provider ("arc-inference/qwen4-…")
+			// and old configs doubled it; resolve against the registry and store what it says.
+			const resolveRole = (role: "worker" | "improver", m: string | undefined): string | undefined => {
+				if (!m) return undefined;
+				const model = resolveModelId(ctx.modelRegistry, m);
+				return model ? (normalizeModelId(model.provider, model.id) ?? m) : m;
+			};
+			const worker0 = resolveRole("worker", config.worker);
+			const improver0 = resolveRole("improver", config.improver);
+			if (worker0) config.worker = worker0;
+			if (improver0) config.improver = improver0;
 			const current = ctx.model ? normalizeModelId(ctx.model.provider, ctx.model.id) : undefined;
 			const worker = config.worker ?? sessionModel ?? current;
 			if (!worker) return void ctx.ui.notify("No model selected. Pick one with /model first.", "error");
@@ -220,12 +222,8 @@ export default function (pi: ExtensionAPI) {
 			for (const role of ["worker", "improver"] as const) {
 				const m = config[role];
 				if (!m) continue; // worker defaults to the session model; nothing to check yet
-				// pi 1.8 registry ids may themselves carry the provider ("arc-inference/qwen4-…"),
-				// and old configs may double it. Try every split; the registry decides.
 				const model = resolveModelId(ctx.modelRegistry, m);
 				if (!model) return void ctx.ui.notify(`Model ${m} is not available. Check /model, or edit ${join(p.state, "config.json")}.`, "error");
-				const fixed = normalizeModelId(model.provider, model.id);
-				if (fixed) config[role] = fixed;
 				if (model.baseUrl && !routes.some((r) => r.provider === model.provider)) routes.push({ provider: model.provider, baseUrl: model.baseUrl });
 				// Never assume a server can take parallel requests: local ones get 1. Cloud APIs
 				// get 4. Both are shown when /learn starts and can be changed in the config.
