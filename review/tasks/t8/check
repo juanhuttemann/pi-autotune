@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Hidden grader for the hexconv task: runs the visible suite (unchanged) plus
+contract checks the visible tests do not cover."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+ws = root if (root / "go.mod").exists() else root / "workspace"
+
+passed = total = 0
+details = []
+
+
+def run(args, cwd=None):
+    return subprocess.run(args, cwd=cwd or ws, capture_output=True, text=True, timeout=120)
+
+
+def record(name, ok, why=""):
+    global passed, total
+    total += 1
+    if ok:
+        passed += 1
+    else:
+        details.append(f"FAIL: {name}: {why}")
+
+
+# 1. visible suite passes, unchanged tests
+r = run(["go", "test", "./..."])
+record("visible tests pass", r.returncode == 0, (r.stdout + r.stderr)[-300:])
+r = run(["go", "test", "-count=1", "./..."])
+record("visible tests pass uncached", r.returncode == 0, (r.stdout + r.stderr)[-300:])
+
+# 2. go vet clean
+r = run(["go", "vet", "./..."])
+record("go vet clean", r.returncode == 0, (r.stdout + r.stderr)[-200:])
+
+# 3. hidden contract checks: compile a probe test inside the package directory
+probe = ws / "zzprobe_test.go"
+probe.write_text('''package hexconv
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestHiddenLowercase(t *testing.T) {
+	if got := ToHex(255); got != "ff" {
+		t.Fatalf("ToHex(255)=%q, want ff (lowercase per doc)", got)
+	}
+	if got := ToHex(-4096); got != "-1000" {
+		t.Fatalf("ToHex(-4096)=%q, want -1000", got)
+	}
+}
+
+func TestHiddenPrefix(t *testing.T) {
+	for _, in := range []string{"0x10", "0X10", "0Xa", "-0x10", " -0Xf ", "  ff  ", "-ff", "0X-F"} {
+		if _, err := ParseHex(in); err != nil {
+			t.Errorf("ParseHex(%q) errored: %v", in, err)
+		}
+	}
+	if n, _ := ParseHex("0X10"); n != 16 {
+		t.Errorf(`ParseHex("0X10") = %d, want 16`, n)
+	}
+}
+
+func TestHiddenInvalid(t *testing.T) {
+	for _, in := range []string{"", " ", "0x", "0X", "-", "0X-", "-0x", "--5", "xyz", "1fz", "0xg"} {
+		if _, err := ParseHex(in); !errors.Is(err, ErrInvalid) {
+			t.Errorf("ParseHex(%q) err=%v, want ErrInvalid", in, err)
+		}
+	}
+}
+
+func TestHiddenRoundTrip(t *testing.T) {
+	for _, n := range []int64{0, 1, -1, 255, -255, 4096, -4096, 123456789, -123456789} {
+		got, err := ParseHex(ToHex(n))
+		if err != nil || got != n {
+			t.Errorf("round trip %d -> %d (%v)", n, got, err)
+		}
+	}
+}
+''')
+r = run(["go", "test", "-count=1", "./..."])
+record("hidden contract checks pass", r.returncode == 0, (r.stdout + r.stderr)[-400:])
+
+# 4. remove the probe before the build check
+probe.unlink(missing_ok=True)
+
+# 5. deliverable hygiene: hexconv.go still builds and exports unchanged API
+r = run(["go", "build", "./..."])
+record("go build clean", r.returncode == 0, (r.stderr)[-200:])
+
+print(json.dumps({"passed": passed, "total": total, "detail": "\n".join(details)}))
+sys.exit(0 if passed == total else 1)
