@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+from patchapply import apply_patch, PatchError
+
+HDR = "--- a.txt\n+++ b.txt\n"
+
+
+def c_single():
+    base = "one\ntwo\nthree\n"
+    p = HDR + "@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n"
+    assert apply_patch(base, p) == "one\nTWO\nthree\n"
+
+
+def c_hunk_omit_count():
+    base = "a\nb\nc\n"
+    p = HDR + "@@ -2 +2 @@\n-b\n+B\n"
+    assert apply_patch(base, p) == "a\nB\nc\n"
+
+
+def c_add_at_start():
+    base = "a\nb\n"
+    p = HDR + "@@ -1,2 +1,3 @@\n+zero\n a\n b\n"
+    assert apply_patch(base, p) == "zero\na\nb\n"
+
+
+def c_add_at_end():
+    base = "a\nb\n"
+    p = HDR + "@@ -1,2 +1,3 @@\n a\n b\n+last\n"
+    assert apply_patch(base, p) == "a\nb\nlast\n"
+
+
+def c_shifts():
+    # two hunks; the second old start is in base coordinates
+    base = "".join(f"l{i}\n" for i in range(1, 11))
+    p = (
+        HDR
+        + "@@ -2,3 +2,4 @@\n l2\n-l3\n+L3a\n+L3b\n l4\n"
+        + "@@ -7,3 +8,2 @@\n l7\n-l8\n l9\n"
+    )
+    want = "".join(["l1\n", "l2\n", "L3a\n", "L3b\n", "l4\n", "l5\n", "l6\n", "l7\n", "l9\n", "l10\n"])
+    assert apply_patch(base, p) == want
+
+
+def c_no_hunks():
+    assert apply_patch("x\ny\n", HDR) == "x\ny\n"
+
+
+def c_empty_base_add():
+    base = ""
+    p = HDR + "@@ -0,0 +1,2 @@\n+a\n+b\n"
+    assert apply_patch(base, p) == "a\nb\n"
+
+
+def c_no_newline_old():
+    # base has no trailing newline; old last line marked
+    base = "a\nb"
+    p = HDR + "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n"
+    assert apply_patch(base, p) == "a\nc"
+
+
+def c_no_newline_new():
+    base = "a\nb\n"
+    p = HDR + "@@ -1,2 +1,2 @@\n a\n-b\n+c\n\\ No newline at end of file\n"
+    assert apply_patch(base, p) == "a\nc"
+
+
+def c_no_newline_gained():
+    base = "a\nb"
+    p = HDR + "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n"
+    assert apply_patch(base, p) == "a\nc\n"
+
+
+def c_whitespace_preserved():
+    base = "  x  \n\ty\n"
+    p = HDR + "@@ -1,2 +1,2 @@\n   x  \n-\ty\n+\t z \n"
+    assert apply_patch(base, p) == "  x  \n\t z \n"
+
+
+def c_mismatch_raises():
+    base = "one\ntwo\nthree\n"
+    p = HDR + "@@ -1,3 +1,3 @@\n one\n-WRONG\n+TWO\n three\n"
+    try:
+        apply_patch(base, p)
+    except PatchError:
+        return
+    raise AssertionError("mismatch accepted")
+
+
+def c_malformed():
+    cases = [
+        "",  # no header
+        "--- a\n",  # missing +++
+        "--- a\n+++ b\n@@ -1,2 +1,2 @@\n a\n",  # short body
+        "--- a\n+++ b\n@@ nonsense @@\n a\n",
+        "--- a\n+++ b\n@@ -1,2 +1,2 @@\n?a\n b\n",  # bad body line
+        "--- a\n+++ b\n@@ -9,2 +9,2 @@\n x\n y\n",  # past end
+    ]
+    for p in cases:
+        try:
+            apply_patch("a\nb\n", p)
+        except PatchError:
+            continue
+        raise AssertionError(f"accepted malformed patch {p!r}")
+
+
+def c_count_mismatch():
+    # body has 2 old lines but header claims 3
+    p = HDR + "@@ -1,3 +1,2 @@\n a\n-b\n+c\n"
+    try:
+        apply_patch("a\nb\n", p)
+    except PatchError:
+        return
+    raise AssertionError("count mismatch accepted")
+
+
+def c_testfile():
+    files = [p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file() and "__pycache__" not in p.as_posix()]
+    extra = sorted(set(files) - {"patchapply.py", "test_patchapply.py"})
+    if extra:
+        raise AssertionError(f"unexpected files: {extra}")
+    assert "test_patchapply.py" in files, "missing test_patchapply.py"
+
+
+for fn in [c_single, c_hunk_omit_count, c_add_at_start, c_add_at_end, c_shifts, c_no_hunks,
+           c_empty_base_add, c_no_newline_old, c_no_newline_new, c_no_newline_gained,
+           c_whitespace_preserved, c_mismatch_raises, c_malformed, c_count_mismatch, c_testfile]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 15}))
+sys.exit(0 if passed == 15 else 1)

@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+from template import render, TemplateError
+
+
+def bad(tpl, ctx=None):
+    try:
+        render(tpl, ctx or {})
+    except TemplateError:
+        return
+    raise AssertionError(f"accepted {tpl!r}")
+
+
+def c_vars():
+    assert render("Hello {{name}}!", {"name": "A&B"}) == "Hello A&amp;B!"
+    assert render("{{x}}", {"x": None}) == ""
+    assert render("{{missing}}", {}) == ""
+    assert render("{{x}}", {"x": 0}) == "0"
+    assert render("{{x}}", {"x": False}) == "False"
+    assert render("{{ name }}", {"name": "z"}) == "z"
+
+
+def c_escape():
+    assert render("{{x}}", {"x": "<a href=\"q\">'&'</a>"}) == "&lt;a href=&quot;q&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;"
+    assert render("{{{x}}}", {"x": "<b>&"}) == "<b>&"
+    assert render("{{x}}", {"x": 3.5}) == "3.5"
+
+
+def c_dotted():
+    ctx = {"user": {"name": "Ada", "tags": ["x", "y"]}, "items": [[1, 2], [3]]}
+    assert render("{{user.name}}", ctx) == "Ada"
+    assert render("{{user.tags.1}}", ctx) == "y"
+    assert render("{{items.1.0}}", ctx) == "3"
+    assert render("{{user.nope.deep}}", ctx) == ""
+    bad("{{user.name.x}}", ctx)
+
+
+def c_sections():
+    assert render("{{#xs}}{{.}},{{/xs}}", {"xs": ["a", "b"]}) == "a,b,"
+    assert render("{{#xs}}<{{.}}>{{/xs}}", {"xs": []}) == ""
+    assert render("{{#ok}}yes{{/ok}}", {"ok": True}) == "yes"
+    assert render("{{#ok}}yes{{/ok}}", {"ok": False}) == ""
+    ctx = {"items": [{"n": 1}, {"n": 2}], "n": "outer"}
+    assert render("{{#items}}{{n}}{{/items}}", ctx) == "12"
+    ctx2 = {"items": [{"a": 1}], "n": "outer"}
+    assert render("{{#items}}{{n}}{{a}}{{/items}}", ctx2) == "outer1"
+    ctx3 = {"n": "top", "wrap": {"n": "inner"}}
+    assert render("{{#wrap}}{{n}}{{/wrap}}", ctx3) == "inner"
+
+
+def c_inverted():
+    assert render("{{^xs}}none{{/xs}}", {"xs": []}) == "none"
+    assert render("{{^xs}}none{{/xs}}", {"xs": [1]}) == ""
+    assert render("{{^missing}}none{{/missing}}", {}) == "none"
+    assert render("{{^x}}none{{/x}}", {"x": 0}) == "none"
+    assert render("{{^x}}none{{/x}}", {"x": "a"}) == ""
+    assert render("A{{^x}}B{{/x}}C", {"x": False}) == "ABC"
+
+
+def c_comments():
+    assert render("a{{! this is ignored }}b", {}) == "ab"
+    assert render("a{{!}}b", {}) == "ab"
+    assert render("x{{! <script> }}y", {}) == "xy"
+
+
+def c_nested():
+    tpl = "{{#a}}[{{#b}}({{c}}){{/b}}]{{/a}}"
+    assert render(tpl, {"a": True, "b": True, "c": "z"}) == "[(z)]"
+    tpl2 = "{{#rows}}{{#cells}}{{.}}|{{/cells}};{{/rows}}"
+    assert render(tpl2, {"rows": [{"cells": [1, 2]}, {"cells": [3]}]}) == "1|2|;3|;"
+    tpl3 = "{{#a}}{{#b}}x{{/b}}{{/a}}"
+    assert render(tpl3, {"a": [1], "b": []}) == ""
+
+
+def c_errors():
+    bad("{{#a}}unclosed")
+    bad("{{/a}}")
+    bad("{{#a}}x{{/b}}")
+    bad("{{#a}}x{{/a}}{{/a}}")
+    bad("{{a b}}", {"a": 1})
+    bad("{{#a b}}x{{/a b}}")
+    try:
+        render(123, {})
+    except TemplateError:
+        return
+    raise AssertionError("non-string template accepted")
+
+
+def c_literal_text():
+    assert render("plain text", {}) == "plain text"
+    assert render("a { b } c", {}) == "a { b } c"
+    assert render("a }} b", {}) == "a }} b"
+    assert render("", {}) == ""
+    assert render("{{a}}{{b}}", {"a": "1", "b": "2"}) == "12"
+
+
+def c_testfile():
+    files = [p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file() and "__pycache__" not in p.as_posix()]
+    extra = sorted(set(files) - {"template.py", "test_template.py"})
+    if extra:
+        raise AssertionError(f"unexpected files: {extra}")
+    assert "test_template.py" in files, "missing test_template.py"
+
+
+for fn in [c_vars, c_escape, c_dotted, c_sections, c_inverted, c_comments, c_nested, c_errors, c_literal_text, c_testfile]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 10}))
+sys.exit(0 if passed == 10 else 1)

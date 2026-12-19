@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+import json
+import math
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+from intervals import IntervalError, normalize, contains, intersect, subtract, total_length, gaps
+
+
+def bad(fn, *args):
+    try:
+        fn(*args)
+    except IntervalError:
+        return
+    raise AssertionError(f"accepted {args!r}")
+
+
+def c_normalize():
+    assert normalize([]) == []
+    assert normalize([(3, 5), (1, 2), (2, 3)]) == [(1, 5)]
+    assert normalize([(1, 4), (2, 3)]) == [(1, 4)]
+    assert normalize([(5, 6), (1, 2)]) == [(1, 2), (5, 6)]
+    assert normalize([[1, 3], [2, 4], [6, 8]]) == [(1, 4), (6, 8)]
+    assert normalize([(1.5, 2.5), (2.5, 3)]) == [(1.5, 3)]
+
+
+def c_normalize_immutable():
+    src = [(3, 5), (1, 2)]
+    out = normalize(src)
+    assert src == [(3, 5), (1, 2)], "input mutated"
+    assert out[0] == (1, 2) and isinstance(out[0], tuple)
+
+
+def c_invalid():
+    bad(normalize, [(2, 2)])
+    bad(normalize, [(3, 1)])
+    bad(normalize, [(1, 3, 4)])
+    bad(normalize, [(True, 3)])
+    bad(normalize, [(1, float("nan"))])
+    bad(normalize, [(1, math.inf)])
+    bad(normalize, [(1, "3")])
+    bad(normalize, [("a", "b")])
+
+
+def c_contains():
+    iv = [(1, 3), (5, 7)]
+    assert contains(iv, 1) is True
+    assert contains(iv, 2.99) is True
+    assert contains(iv, 3) is False
+    assert contains(iv, 5) is True
+    assert contains(iv, 7) is False
+    assert contains(iv, 0) is False
+    assert contains([], 1) is False
+    bad(contains, [(1, 1)], 1)
+
+
+def c_intersect():
+    assert intersect([(1, 5)], [(2, 3)]) == [(2, 3)]
+    assert intersect([(1, 3), (5, 9)], [(2, 6)]) == [(2, 3), (5, 6)]
+    assert intersect([(1, 2)], [(2, 3)]) == []
+    assert intersect([(1, 2)], [(5, 6)]) == []
+    assert intersect([], [(1, 2)]) == []
+    assert intersect([(1, 10)], [(2, 4), (6, 8)]) == [(2, 4), (6, 8)]
+    bad(intersect, [(2, 1)], [(1, 2)])
+
+
+def c_subtract():
+    assert subtract([(1, 5)], [(2, 3)]) == [(1, 2), (3, 5)]
+    assert subtract([(1, 5)], [(1, 5)]) == []
+    assert subtract([(1, 5)], [(1, 3)]) == [(3, 5)]
+    assert subtract([(1, 5)], [(5, 7)]) == [(1, 5)]
+    assert subtract([(1, 10)], [(2, 3), (4, 5), (9, 20)]) == [(1, 2), (3, 4), (5, 9)]
+    assert subtract([], [(1, 2)]) == []
+    assert subtract([(1, 5)], []) == [(1, 5)]
+    assert subtract([(1, 5), (2, 8)], [(3, 4), (6, 7)]) == [(1, 3), (4, 6), (7, 8)]
+
+
+def c_total_length():
+    assert total_length([]) == 0
+    assert total_length([(1, 3), (2, 5)]) == 4
+    assert total_length([(1, 2), (3, 4)]) == 2
+    assert total_length([(0.5, 1.5)]) == 1
+    bad(total_length, [(1, 0)])
+
+
+def c_gaps():
+    assert gaps([(1, 3), (5, 7)], 0, 10) == [(0, 1), (3, 5), (7, 10)]
+    assert gaps([], 0, 5) == [(0, 5)]
+    assert gaps([(-5, 15)], 0, 10) == []
+    assert gaps([(2, 4)], 2, 4) == []
+    assert gaps([(5, 9)], 0, 4) == [(0, 4)]
+    assert gaps([(1, 2), (3, 4)], 0, 5) == [(0, 1), (2, 3), (4, 5)]
+    bad(gaps, [(1, 2)], 5, 5)
+    bad(gaps, [(1, 2)], 5, 1)
+
+
+def c_testfile_and_clean():
+    files = [p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file() and "__pycache__" not in p.as_posix()]
+    extra = sorted(set(files) - {"intervals.py", "test_intervals.py"})
+    if extra:
+        raise AssertionError(f"unexpected files: {extra}")
+    assert "test_intervals.py" in files, "missing test_intervals.py"
+
+
+for fn in [c_normalize, c_normalize_immutable, c_invalid, c_contains, c_intersect, c_subtract, c_total_length, c_gaps, c_testfile_and_clean]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 9}))
+sys.exit(0 if passed == 9 else 1)

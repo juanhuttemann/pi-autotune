@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+def bad(fn, *args):
+    try:
+        fn(*args)
+    except ValueError:
+        return
+    raise AssertionError(f"accepted {args!r}")
+
+
+from roman import to_roman, from_roman, describe
+
+TABLE = [
+    (1, "I"), (2, "II"), (3, "III"), (4, "IV"), (5, "V"), (6, "VI"), (9, "IX"),
+    (10, "X"), (14, "XIV"), (19, "XIX"), (40, "XL"), (44, "XLIV"), (49, "XLIX"),
+    (50, "L"), (90, "XC"), (99, "XCIX"), (100, "C"), (400, "CD"), (444, "CDXLIV"),
+    (500, "D"), (900, "CM"), (944, "CMXLIV"), (1000, "M"), (1994, "MCMXCIV"),
+    (2024, "MMXXIV"), (3888, "MMMDCCCLXXXVIII"), (3999, "MMMCMXCIX"),
+]
+
+
+def c1():
+    for n, s in TABLE:
+        assert to_roman(n) == s, (n, to_roman(n), s)
+
+
+def c2():
+    for n, s in TABLE:
+        assert from_roman(s) == n, (s, from_roman(s), n)
+
+
+def c3():
+    for v in [0, -1, 4000, 100000, 1.5, "5", None, True, False]:
+        bad(to_roman, v)
+
+
+def c4():
+    for s in ["IIII", "VV", "IC", "IL", "IXI", "MCMC", "CDCD", "XXXX", "MMMM",
+              "iiii", "x", "XIV ", " XIV", "X V", "", " ", "ABC", "XIV\n",
+              "IM", "VX", "DCD", "CMCM", "LL", "DD", "IIV", "IXIV"]:
+        bad(from_roman, s)
+    for v in [None, 19, 1.0, True, ["X"]]:
+        bad(from_roman, v)
+
+
+def c5():
+    # canonical for all values 1..3999: parse/format round trip
+    for n in range(1, 4000):
+        s = to_roman(n)
+        assert from_roman(s) == n, (n, s)
+        # only canonical symbols and never four repeats of I/V/X/L/C/D
+        assert s and all(ch in "IVXLCDM" for ch in s)
+
+
+def c6():
+    assert describe(4) == {"value": 4, "roman": "IV", "length": 2, "is_even": True}
+    assert describe(9) == {"value": 9, "roman": "IX", "length": 2, "is_even": False}
+    d = describe(3888)
+    assert d == {"value": 3888, "roman": "MMMDCCCLXXXVIII", "length": 15, "is_even": True}
+    for v in [0, 4000, True, "4"]:
+        bad(describe, v)
+
+
+def c7():
+    # no leftovers and tests exist
+    files = []
+    for p in Path(root).rglob("*"):
+        if p.is_file() and "__pycache__" not in p.as_posix():
+            files.append(p.relative_to(root).as_posix())
+    allowed = {"roman.py", "test_roman.py"}
+    extra = sorted(set(files) - allowed)
+    if extra:
+        raise AssertionError(f"unexpected files: {extra}")
+    assert "test_roman.py" in files, "missing test_roman.py"
+    src = (Path(root) / "test_roman.py").read_text()
+    assert "def test_" in src and ("unittest" in src or "pytest" in src or "assert " in src)
+
+
+for fn in [c1, c2, c3, c4, c5, c6, c7]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 7}))
+sys.exit(0 if passed == 7 else 1)

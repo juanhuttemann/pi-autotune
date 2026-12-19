@@ -76,6 +76,9 @@ interface RunRow {
 	secs: number;
 	skillReads: number;
 	leaks: number;
+	toolCalls: number;
+	toolErrors: number;
+	requests: number;
 	detail: string;
 	final: string;
 }
@@ -92,7 +95,7 @@ try {
 				const label = `${arm}_${i}`;
 				await job.execute(task, overlays[arm], label);
 				const g = job.grade(task, label);
-				const meta = readJson<{ secs?: number; skillReads?: number; leaks?: string[]; final?: string }>(join(job.dir, "tasks", task.id, "runs", label, "meta.json"), {});
+				const meta = readJson<{ secs?: number; skillReads?: number; leaks?: string[]; final?: string; toolCalls?: number; toolErrors?: number; requests?: number }>(join(job.dir, "tasks", task.id, "runs", label, "meta.json"), {});
 				const passed = g?.passed ?? 0;
 				const total = g?.total ?? 0;
 				const row: RunRow = {
@@ -104,6 +107,9 @@ try {
 					secs: meta.secs ?? 0,
 					skillReads: meta.skillReads ?? 0,
 					leaks: meta.leaks?.length ?? 0,
+					toolCalls: meta.toolCalls ?? 0,
+					toolErrors: meta.toolErrors ?? 0,
+					requests: meta.requests ?? 0,
 					detail: g?.detail ?? "ungraded",
 					final: meta.final ?? "",
 				};
@@ -138,8 +144,8 @@ for (const task of tasks) {
 	console.log(`| ${task.id} | ${cells.join(" | ")} | ${p === null ? "n/a" : p.toFixed(3)} |`);
 }
 if (arms.length === 2) console.log(`\nPooled permutation p = ${permTest(fracs[arms[0]], fracs[arms[1]]).toFixed(4)}`);
-console.log("\n| Arm | runs | mean | perfect | total passed | median time | skill reads | leaks |");
-console.log("|---|---|---|---|---|---|---|---|");
+console.log("\n| Arm | runs | mean | perfect | total passed | median time | tool calls | tool errors | skill reads | leaks |");
+console.log("|---|---|---|---|---|---|---|---|---|---|");
 for (const arm of arms) {
 	const rows = tasks.flatMap((t) => results.get(t.id)!.get(arm)!);
 	const arr = rows.map((r) => r.frac);
@@ -147,7 +153,7 @@ for (const arm of arms) {
 	const passedSum = rows.reduce((a, r) => a + r.passed, 0);
 	const totalSum = rows.reduce((a, r) => a + r.total, 0);
 	console.log(
-		`| ${arm} | ${rows.length} | ${pct(mean)} | ${arr.filter((f) => f === 1).length}/${rows.length} | ${passedSum}/${totalSum} | ${median(rows.map((r) => r.secs))}s | ${rows.reduce((a, r) => a + r.skillReads, 0)} | ${rows.reduce((a, r) => a + r.leaks, 0)} |`,
+		`| ${arm} | ${rows.length} | ${pct(mean)} | ${arr.filter((f) => f === 1).length}/${rows.length} | ${passedSum}/${totalSum} | ${median(rows.map((r) => r.secs))}s | ${rows.reduce((a, r) => a + r.toolCalls, 0)} | ${rows.reduce((a, r) => a + r.toolErrors, 0)} | ${rows.reduce((a, r) => a + r.skillReads, 0)} | ${rows.reduce((a, r) => a + r.leaks, 0)} |`,
 	);
 }
 const failures = tasks.flatMap((t) =>
