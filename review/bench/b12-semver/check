@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+import copy, json, sys
+from pathlib import Path
+root = Path(sys.argv[1]); sys.path.insert(0, str(root))
+passed = total = 0
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn(); passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+try:
+    from semver import SemVerError, parse_version, compare_versions, sort_versions
+except Exception as e:
+    print("FAIL: import", repr(e), file=sys.stderr)
+    print(json.dumps({"passed": 0, "total": 12})); sys.exit(0)
+def c1():
+    assert parse_version("1.2.3") == {"major": 1, "minor": 2, "patch": 3, "prerelease": [], "build": []}
+    assert parse_version("0.0.0-alpha.1+build.001") == {"major": 0, "minor": 0, "patch": 0, "prerelease": ["alpha", 1], "build": ["build", "001"]}
+def c2():
+    p = parse_version("1.2.3-rc.1+exp.sha.5114f85")
+    assert p["prerelease"] == ["rc", 1] and p["build"] == ["exp", "sha", "5114f85"]
+    assert parse_version("1.2.3-0.alpha")["prerelease"] == [0, "alpha"]
+def c3():
+    for bad in ["", "v1.2.3", " 1.2.3", "1.2", "1.2.3.4", "01.2.3", "1.02.3", "1.2.03", "1.2.3-", "1.2.3-01", "1.2.3-alpha..1", "1.2.3+", "1.2.3+a..b", "1.2.3-a_b", "1.2.3+a b"]:
+        try: parse_version(bad)
+        except SemVerError: continue
+        raise AssertionError(f"parse accepted {bad!r}")
+    try: parse_version(None)
+    except SemVerError: pass
+    else: raise AssertionError("accepted None")
+def c4():
+    assert parse_version("1.2.3+001")["build"] == ["001"]
+    assert parse_version("1.2.3-alpha-1")["prerelease"] == ["alpha-1"]
+    assert parse_version("1.2.3--")["prerelease"] == ["-"]
+def c5():
+    assert compare_versions("1.2.3", "1.2.3") == 0
+    assert compare_versions("1.2.3+a", "1.2.3+b") == 0
+    assert compare_versions("1.2.4", "1.2.3") == 1
+    assert compare_versions("1.10.0", "1.2.9") == 1
+    assert compare_versions("2.0.0", "10.0.0") == -1
+def c6():
+    assert compare_versions("1.0.0-alpha", "1.0.0") == -1
+    assert compare_versions("1.0.0", "1.0.0-alpha") == 1
+    assert compare_versions("1.0.0-alpha", "1.0.0-alpha.1") == -1
+    assert compare_versions("1.0.0-alpha.1", "1.0.0-alpha.beta") == -1
+    assert compare_versions("1.0.0-alpha.beta", "1.0.0-beta") == -1
+    assert compare_versions("1.0.0-beta", "1.0.0-beta.2") == -1
+    assert compare_versions("1.0.0-beta.2", "1.0.0-beta.11") == -1
+    assert compare_versions("1.0.0-beta.11", "1.0.0-rc.1") == -1
+    assert compare_versions("1.0.0-rc.1", "1.0.0") == -1
+def c7():
+    assert compare_versions("1.0.0-1", "1.0.0-alpha") == -1
+    assert compare_versions("1.0.0-alpha.1", "1.0.0-alpha.a") == -1
+    assert compare_versions("1.0.0-A", "1.0.0-a") == -1
+    assert compare_versions("1.0.0-alpha.2", "1.0.0-alpha.10") == -1
+def c8():
+    for bad in ["bad", "1.2", "1.02.3", "1.2.3-01"]:
+        for fn in [lambda: compare_versions(bad, "1.0.0"), lambda: compare_versions("1.0.0", bad)]:
+            try: fn()
+            except SemVerError: continue
+            raise AssertionError(f"compare accepted {bad!r}")
+def c9():
+    vs = ["1.0.0", "1.0.0-rc.1", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1"]
+    got = sort_versions(vs)
+    want = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0-rc.1", "1.0.0"]
+    assert got == want, got
+def c10():
+    vs = ["2.0.0", "1.0.0", "1.0.0+build"]
+    orig = copy.deepcopy(vs)
+    got = sort_versions(vs)
+    assert vs == orig
+    assert got[0] == "1.0.0" and got[1] == "1.0.0+build" and got[2] == "2.0.0"
+    try: sort_versions(["1.0.0", "bad"])
+    except SemVerError: pass
+    else: raise AssertionError("sort accepted invalid version")
+def c11():
+    try:
+        parse_version("1.2.3")
+    except Exception as e: raise AssertionError("valid failed")
+    assert issubclass(SemVerError, ValueError)
+def c12():
+    files = []
+    for p in root.rglob("*"):
+        if p.is_file():
+            rel = p.relative_to(root).as_posix()
+            if "__pycache__" in rel or rel.endswith(".pyc"): continue
+            files.append(rel)
+    allowed = {"semver.py", "test_semver.py"}
+    extra = sorted(set(files) - allowed)
+    if extra: raise AssertionError(f"unexpected files: {extra}")
+for fn in [c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12]: check(fn)
+print(json.dumps({"passed": passed, "total": 12}))

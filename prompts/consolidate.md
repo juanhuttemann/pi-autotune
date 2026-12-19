@@ -17,9 +17,10 @@ has to outweigh its cost on every request.
   untested or without a rollout contrast. This applies inside skills too: costing nothing
   when untriggered is not evidence that it helps.
 - Merge overlapping always-on rules into one short block. Aim for well under the cap; every
-  always-on line costs tokens on every request.
+  always-on line costs tokens on every request. Prefer 3-5 sharp lines over a long list.
 - Put situation-specific procedures in skills with precise triggers, so they cost nothing
-  when they do not apply.
+  when they do not apply. Rewrite skills from their supported lessons into the shortest
+  general procedure; do not leave task-specific examples or a copy of one task's details.
 - Remove anything specific to one task's workspace (files, functions, values). The
   validator rejects those names.
 - Rewrite skill scripts so they are general tools. Keep only scripts that a lesson depends on.

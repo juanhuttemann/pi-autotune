@@ -339,7 +339,7 @@ test("folder tasks: hidden markers, grader by JSON line or exit code", async () 
 		writeFileSync(join(t, "hidden", "expected.json"), "{}");
 		writeFileSync(join(t, "check"), check, { mode: 0o755 });
 	};
-	mk("t1", '#!/bin/sh\necho \'{"passed": 2, "total": 3}\'\n');
+	mk("t1", '#!/bin/sh\necho "why: broke" >&2\necho \'{"passed": 2, "total": 3}\'\n');
 	mk("t2", "#!/bin/sh\nexit 1\n");
 	const [t1, t2] = loadFolderTasks([root]);
 	assert.equal(t1.id, "t1");
@@ -349,7 +349,9 @@ test("folder tasks: hidden markers, grader by JSON line or exit code", async () 
 	await t1.prepareWorkspace(ws);
 	writeFileSync(join(ws, "app.py"), "def compute_total():\n    return 2\n");
 	assert.match(await t1.deliverable(ws), /-    return 1\n\+    return 2/);
-	assert.deepEqual((await t1.check!(ws))!.passed, 2);
+	const s1 = (await t1.check!(ws))!;
+	assert.equal(s1.passed, 2);
+	assert.match(s1.detail ?? "", /why: broke/, "grader stderr survives alongside the JSON score line");
 	assert.deepEqual(await t2.check!(ws).then((s) => [s!.passed, s!.total]), [0, 1]);
 	assert.deepEqual((await t1.names([])).sort(), ["app.py", "compute_total", "healthcheck.py"]);
 	const fp = t1.fingerprint();

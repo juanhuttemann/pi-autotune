@@ -4,3 +4,4 @@ node_modules/
 review/logs/
 review/tasks/*/workspace/
 review/tmp/
+review/bench/*/workspace/

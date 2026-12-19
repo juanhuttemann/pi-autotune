@@ -122,7 +122,7 @@ function folderTask(dir: string): Task {
 					try {
 						const j = JSON.parse(last) as { passed?: number; total?: number };
 						if (typeof j.passed === "number" && typeof j.total === "number" && j.total > 0)
-							return { passed: j.passed, total: j.total, detail: r.stdout.slice(-2000) };
+							return { passed: j.passed, total: j.total, detail: (r.stdout + r.stderr).slice(-2000) };
 					} catch {
 						/* exit-code grader */
 					}

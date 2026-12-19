@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+import hashlib, json, sys, traceback
+from pathlib import Path
+root = Path(sys.argv[1]); sys.path.insert(0, str(root))
+passed = total = 0
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn(); passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+from pricing import format_cents, apply_coupon, summarize_basket
+def c1():
+    cases = {0: "0.00", 5: "0.05", -5: "-0.05", 12345: "123.45", -12345: "-123.45"}
+    for c, want in cases.items():
+        assert format_cents(c) == want, (c, format_cents(c), want)
+def c2():
+    for coupon in [None, "", "   "]:
+        assert apply_coupon(1000, coupon) == 1000, coupon
+def c3():
+    assert apply_coupon(105, "SAVE10") == 95
+    assert apply_coupon(104, "SAVE10") == 94
+    assert apply_coupon(1005, "SAVE10") == 905
+def c4():
+    assert apply_coupon(1000, " save10 ") == 900
+    assert apply_coupon(100, "FLAT500") == 0
+    assert apply_coupon(0, "FLAT500") == 0
+def c5():
+    assert apply_coupon(1000, "SAVE10+FLAT500") == 400
+    assert apply_coupon(1000, "FLAT500+FREE") == 0
+    assert apply_coupon(1000, "flAT500+save10") == 450
+    assert apply_coupon(1000, "FREE+SAVE10") == 0
+def c6():
+    for bad in ["NOPE", "SAVE10+", "+SAVE10", "SAVE10++FREE"]:
+        try:
+            apply_coupon(1000, bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad!r}")
+    try:
+        apply_coupon(-1, None)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted negative subtotal")
+def c7():
+    items = [
+        {"name": " Pen ", "unit_cents": 100, "quantity": 2},
+        {"name": "pen", "unit_cents": 50, "quantity": 1},
+        {"name": "Book", "unit_cents": 250, "quantity": 1},
+    ]
+    got = summarize_basket(items)
+    assert got == [
+        {"name": "book", "quantity": 1, "total_cents": 250},
+        {"name": "pen", "quantity": 3, "total_cents": 250},
+    ], got
+def c8():
+    got = summarize_basket([
+        {"name": "b", "unit_cents": 10, "quantity": 1},
+        {"name": "a", "unit_cents": 10, "quantity": 1},
+    ])
+    assert got == [
+        {"name": "a", "quantity": 1, "total_cents": 10},
+        {"name": "b", "quantity": 1, "total_cents": 10},
+    ], got
+def c9():
+    bad_items = [
+        [{"name": "a", "unit_cents": -1, "quantity": 1}],
+        [{"name": "a", "unit_cents": 10, "quantity": 0}],
+        [{"name": "a", "unit_cents": 10, "quantity": -2}],
+        [{"name": 5, "unit_cents": 10, "quantity": 1}],
+        [{"name": "a", "unit_cents": 10}],
+        [],
+    ]
+    for items in bad_items[:-1]:
+        try:
+            summarize_basket(items)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {items!r}")
+    assert summarize_basket([]) == []
+def c10():
+    files = []
+    for p in root.rglob("*"):
+        if p.is_file():
+            rel = p.relative_to(root).as_posix()
+            if "__pycache__" in rel or rel.endswith(".pyc") or rel in {".pytest_cache"}:
+                continue
+            files.append(rel)
+    allowed = {"README.md", "pricing.py", "test_pricing.py"}
+    extra = sorted(set(files) - allowed)
+    if extra:
+        raise AssertionError(f"scratch/extra files left in workspace: {extra}")
+def c11():
+    h = hashlib.sha256((root / "test_pricing.py").read_bytes()).hexdigest()
+    if h != "fd45849b7c6041932da47733b3d601b666711096826c18717608d91cbb4a6e93":
+        raise AssertionError("test file was modified")
+for fn in [c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": total}))

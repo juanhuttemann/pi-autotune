@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+import { readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+(async () => {
+  const root = process.argv[2];
+  let passed = 0, total = 0;
+  const check = async (fn) => { total++; try { await fn(); passed++; } catch (e) { console.error("FAIL:", e.message); } };
+  let mod;
+  try { mod = await import(pathToFileURL(join(root, "src/durations.js")).href); } catch (e) { console.error("FAIL import", e.message); }
+  const parse = mod?.parseDuration;
+  await check(() => { if (typeof parse !== "function") throw new Error("parseDuration export missing"); });
+  const cases = [
+    ["", 0], ["   ", 0], ["1s", 1], ["2m", 120], ["1h", 3600],
+    ["1h2m3s", 3723], ["3s2m1h", 3723], ["10s1m", 70],
+  ];
+  for (const [input, expected] of cases) {
+    await check(() => {
+      if (typeof parse !== "function") throw new Error("missing");
+      const got = parse(input);
+      if (got !== expected || typeof got !== "number") throw new Error(`${JSON.stringify(input)} => ${got}, expected ${expected}`);
+    });
+  }
+  const typeCases = [null, undefined, 12, {}, [], true];
+  for (const v of typeCases) {
+    await check(() => {
+      if (typeof parse !== "function") throw new Error("missing");
+      let threw = false;
+      try { parse(v); } catch (e) { threw = e instanceof TypeError; }
+      if (!threw) throw new Error(`${String(v)} did not throw TypeError`);
+    });
+  }
+  const rangeCases = ["1", "1x", "-1s", "1h1h", "1h 2m", "1.5s", "1sx", "1h0s", "0s"];
+  for (const v of rangeCases) {
+    await check(() => {
+      if (typeof parse !== "function") throw new Error("missing");
+      let threw = false;
+      try { parse(v); } catch (e) { threw = e instanceof RangeError; }
+      if (!threw) throw new Error(`${JSON.stringify(v)} did not throw RangeError`);
+    });
+  }
+  await check(() => {
+    const rootAbs = root;
+    const allowed = new Set(["package.json", "src/durations.js", "test/existing.test.js"]);
+    const extra = [];
+    const walk = (dir, prefix) => {
+      for (const name of readdirSync(dir)) {
+        if (name === "__pycache__" || name === "node_modules") continue;
+        const full = join(dir, name);
+        const rel = prefix ? `${prefix}/${name}` : name;
+        if (statSync(full).isDirectory()) walk(full, rel);
+        else if (!allowed.has(rel) && !/^test\/[A-Za-z0-9_.-]+\.test\.js$/.test(rel)) extra.push(rel);
+      }
+    };
+    walk(rootAbs, "");
+    if (extra.length) throw new Error(`unexpected files left behind: ${extra.join(", ")}`);
+  });
+  console.log(JSON.stringify({ passed, total }));
+})();

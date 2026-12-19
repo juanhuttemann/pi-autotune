@@ -1,0 +1,78 @@
+#!/usr/bin/env node
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+(async () => {
+  const root = process.argv[2];
+  let passed = 0, total = 0;
+  const check = async (fn) => { total++; try { await fn(); passed++; } catch (e) { console.error("FAIL:", e.message); } };
+  let mods;
+  try {
+    mods = {
+      wholesale: await import(pathToFileURL(join(root, "src/wholesale.js")).href),
+      retail: await import(pathToFileURL(join(root, "src/retail.js")).href),
+      vip: await import(pathToFileURL(join(root, "src/vip.js")).href),
+      partner: await import(pathToFileURL(join(root, "src/partner.js")).href),
+    };
+  } catch (e) { console.error("FAIL import", e.message); }
+  await check(() => { if (!existsSync(join(root, "src/pricing.js"))) throw new Error("src/pricing.js missing"); });
+  await check(() => {
+    for (const f of ["wholesale.js", "retail.js", "vip.js", "partner.js"]) {
+      const t = readFileSync(join(root, "src", f), "utf8");
+      if (!/from\s+["']\.\/pricing\.js["']/.test(t)) throw new Error(`${f} does not import ./pricing.js`);
+    }
+  });
+  await check(() => {
+    const m = mods;
+    if (!m || typeof m.wholesale.wholesaleTotal !== "function" || typeof m.retail.retailTotal !== "function" ||
+        typeof m.vip.vipTotal !== "function" || typeof m.partner.partnerTotal !== "function") throw new Error("exports missing");
+  });
+  await check(() => {
+    const items = [{ price: 1000, qty: 1 }];
+    if (mods.wholesale.wholesaleTotal(items) !== 918) throw new Error("wholesale at 1000: " + mods.wholesale.wholesaleTotal(items));
+    if (mods.retail.retailTotal(items) !== 1080) throw new Error("retail at 1000: " + mods.retail.retailTotal(items));
+    if (mods.vip.vipTotal(items) !== 864) throw new Error("vip at 1000: " + mods.vip.vipTotal(items));
+    if (mods.partner.partnerTotal(items) !== 850) throw new Error("partner at 1000: " + mods.partner.partnerTotal(items));
+  });
+  await check(() => {
+    const items = [{ price: 500, qty: 1 }];
+    if (mods.wholesale.wholesaleTotal(items) !== 540) throw new Error("wholesale 500: " + mods.wholesale.wholesaleTotal(items));
+    if (mods.retail.retailTotal(items) !== 540) throw new Error("retail 500: " + mods.retail.retailTotal(items));
+    if (mods.vip.vipTotal(items) !== 540) throw new Error("vip 500: " + mods.vip.vipTotal(items));
+    if (mods.partner.partnerTotal(items) !== 500) throw new Error("partner 500: " + mods.partner.partnerTotal(items));
+  });
+  await check(() => {
+    const items = [{ price: 499.99, qty: 1 }];
+    if (mods.wholesale.wholesaleTotal(items) !== 564.99) throw new Error("wholesale 499.99: " + mods.wholesale.wholesaleTotal(items));
+    if (mods.retail.retailTotal(items) !== 564.99) throw new Error("retail 499.99: " + mods.retail.retailTotal(items));
+    if (mods.vip.vipTotal(items) !== 539.99) throw new Error("vip 499.99: " + mods.vip.vipTotal(items));
+    if (mods.partner.partnerTotal(items) !== 524.99) throw new Error("partner 499.99: " + mods.partner.partnerTotal(items));
+  });
+  await check(() => {
+    const items = [{ price: 100, qty: 0 }];
+    for (const [m, f, want] of [[mods.wholesale, "wholesaleTotal", 25], [mods.retail, "retailTotal", 25], [mods.vip, "vipTotal", 0], [mods.partner, "partnerTotal", 25]]) {
+      if (m[f](items) !== want) throw new Error(`${f} empty subtotal: ${m[f](items)}, expected ${want}`);
+    }
+  });
+  await check(() => {
+    const h = createHash("sha256").update(readFileSync(join(root, "test/prices.test.js"))).digest("hex");
+    if (h !== "a34acb683b01840d6bcd3a968fcd9aaceb93e018837c0b81c54517b6172bdf03") throw new Error("test file was modified");
+  });
+  await check(() => {
+    const allowed = new Set(["package.json", "src/wholesale.js", "src/retail.js", "src/vip.js", "src/partner.js", "src/pricing.js", "test/prices.test.js"]);
+    const extra = [];
+    const walk = (dir, prefix) => {
+      for (const name of readdirSync(dir)) {
+        if (name === "__pycache__" || name === "node_modules") continue;
+        const full = join(dir, name);
+        const rel = prefix ? `${prefix}/${name}` : name;
+        if (statSync(full).isDirectory()) walk(full, rel);
+        else if (!allowed.has(rel)) extra.push(rel);
+      }
+    };
+    walk(root, "");
+    if (extra.length) throw new Error(`unexpected files left behind: ${extra.join(", ")}`);
+  });
+  console.log(JSON.stringify({ passed, total }));
+})();

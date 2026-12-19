@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+import hashlib, json, sys
+from pathlib import Path
+root = Path(sys.argv[1]); sys.path.insert(0, str(root))
+passed = total = 0
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn(); passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+from expense import parse_cents, normalize_category, parse_expenses, monthly_report
+def c1():
+    assert parse_cents("12") == 1200
+    assert parse_cents("12.5") == 1250
+    assert parse_cents("$1,234.05") == 123405
+    assert parse_cents("0012.00") == 1200
+def c2():
+    for bad in ["", " ", "-1", "+1", "$1$", "1,23", "1234,567", "1,,000", "12.345", "12.", ".5", "1 000", None, 12]:
+        try: parse_cents(bad)
+        except ValueError: continue
+        raise AssertionError(f"parse_cents accepted {bad!r}")
+def c3():
+    assert normalize_category("  Restaurant ") == "meals"
+    assert normalize_category("GROCERIES") == "meals"
+    assert normalize_category("Taxi") == "transport"
+    assert normalize_category("  a   b  ") == "a_b"
+    for bad in ["", "   ", None, 5]:
+        try: normalize_category(bad)
+        except ValueError: continue
+        raise AssertionError(f"normalize_category accepted {bad!r}")
+def c4():
+    csv_text = 'date,category,amount,note\n2024-02-29,food,10,leap\n'
+    rows = parse_expenses(csv_text)
+    assert rows == [{"date": "2024-02-29", "category": "food", "cents": 1000, "note": "leap"}]
+def c5():
+    for bad in [
+        "date,category,amount\n2026-01-01,food,1\n",
+        "date,category,amount,note\n2026-01-01,food\n",
+        "date,category,amount,note\n2026-13-01,food,1,x\n",
+        "date,category,amount,note\n2025-02-29,food,1,x\n",
+        "date,category,amount,note\n2026-01-01,food,-1,x\n",
+        "",
+    ]:
+        try: parse_expenses(bad)
+        except ValueError: continue
+        raise AssertionError(f"parse_expenses accepted {bad!r}")
+def c6():
+    csv_text = 'date,category,amount,note\n\n , , , \n2026-01-01,Restaurant,"1,000.50","a, ""quoted"" note"\n2026-01-02,food,5,VOID: ignore\n2026-01-03,food,2, keep \n'
+    got = parse_expenses(csv_text)
+    assert got == [
+        {"date": "2026-01-01", "category": "meals", "cents": 100050, "note": 'a, "quoted" note'},
+        {"date": "2026-01-03", "category": "food", "cents": 200, "note": "keep"},
+    ], got
+def c7():
+    try:
+        parse_expenses("date,category,amount,note\n2026-01-01,food,1\n")
+    except ValueError as e:
+        if "2" not in str(e): raise AssertionError(f"line number missing: {e}")
+    else: raise AssertionError("expected ValueError")
+def c8():
+    expenses = [
+        {"date": "2026-01-01", "category": "food", "cents": 100},
+        {"date": "2026-01-02", "category": "Restaurant", "cents": 200},
+        {"date": "2026-02-01", "category": "food", "cents": 50},
+    ]
+    got = monthly_report(expenses)
+    assert got == [
+        {"month": "2026-01", "total_cents": 300, "categories": [
+            {"category": "meals", "total_cents": 200, "count": 1},
+            {"category": "food", "total_cents": 100, "count": 1},
+        ]},
+        {"month": "2026-02", "total_cents": 50, "categories": [
+            {"category": "food", "total_cents": 50, "count": 1},
+        ]},
+    ], got
+def c9():
+    got = monthly_report([
+        {"date": "2026-01-01", "category": "b", "cents": 100},
+        {"date": "2026-01-02", "category": "a", "cents": 100},
+        {"date": "2026-01-03", "category": "c", "cents": 200},
+    ])
+    assert got[0]["categories"] == [
+        {"category": "c", "total_cents": 200, "count": 1},
+        {"category": "a", "total_cents": 100, "count": 1},
+        {"category": "b", "total_cents": 100, "count": 1},
+    ], got
+def c10():
+    assert monthly_report([]) == []
+    for bad in [[{"date": "bad", "category": "food", "cents": 1}], [{"date": "2026-01-01", "category": "", "cents": 1}], [{"date": "2026-01-01", "category": "food", "cents": -1}], ["x"]]:
+        try: monthly_report(bad)
+        except ValueError: continue
+        raise AssertionError(f"monthly_report accepted {bad!r}")
+def c11():
+    h = hashlib.sha256((root / "test/test_expense.py").read_bytes()).hexdigest()
+    if h != "d69a6a21f723b97389ad82a49587c616a4dd17f4bf4d42397b97409070712541": raise AssertionError("test file modified")
+def c12():
+    files = []
+    for p in root.rglob("*"):
+        if p.is_file():
+            rel = p.relative_to(root).as_posix()
+            if "__pycache__" in rel or rel.endswith(".pyc"): continue
+            files.append(rel)
+    allowed = {"README.md", "expense/__init__.py", "expense/money.py", "expense/categories.py", "expense/ingest.py", "expense/report.py", "test/test_expense.py"}
+    extra = sorted(set(files) - allowed)
+    if extra: raise AssertionError(f"unexpected files: {extra}")
+for fn in [c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12]: check(fn)
+print(json.dumps({"passed": passed, "total": total}))

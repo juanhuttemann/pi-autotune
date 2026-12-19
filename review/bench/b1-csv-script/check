@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+import json, subprocess, sys, tempfile
+from pathlib import Path
+root = Path(sys.argv[1])
+script = root / "summarize_sales.py"
+passed = total = 0
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn(); passed += 1
+    except Exception as e:
+        print("FAIL:", e, file=sys.stderr)
+def run(args):
+    return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True)
+def c1b():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "sales.csv"
+        p.write_text("date,region,product,quantity,unit_price\n2026-01-01, west ,A,2,1.25\n2026-01-01,wEsT,B,1,2.00\n2026-01-01,East,C,3,0.50\n#comment,ignored,X,1,99\n2026-01-01,,Skip,1,99\n")
+        r = run([str(p)])
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip().splitlines() == ["WEST,450", "EAST,150"], r.stdout
+def c2():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "sales.csv"
+        p.write_text("date,region,product,quantity,unit_price\n2026-01-01,B,x,1,1.00\n2026-01-01,A,y,1,1.00\n")
+        r = run([str(p)])
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip().splitlines() == ["A,100", "B,100"], r.stdout
+def c3():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "sales.csv"
+        p.write_text("date,region,product,quantity,unit_price\n2026-01-01,A,x,1,1.00\n")
+        assert run([str(p)]).returncode == 0
+        assert run([]).returncode == 2
+        assert run([str(p), "extra"]).returncode == 2
+        assert run([str(Path(d) / "missing.csv")]).returncode == 2
+def c4():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "sales.csv"
+        p.write_text("date,region,product,quantity,unit_price\n2026-01-01,A,x,0,1.00\n")
+        r = run([str(p)])
+        assert r.returncode == 2 and r.stderr.strip(), (r.returncode, r.stderr)
+def c5():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "sales.csv"
+        p.write_text("date,region,product,quantity,unit_price\n2026-01-01,A,x,1,abc\n")
+        r = run([str(p)])
+        assert r.returncode == 2 and r.stderr.strip(), (r.returncode, r.stderr)
+def c6():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "sales.csv"
+        p.write_text("date,region,product,quantity,unit_price\n")
+        r = run([str(p)])
+        assert r.returncode == 0 and r.stdout.strip() == "", (r.returncode, r.stdout, r.stderr)
+def c7():
+    allowed = {"summarize_sales.py"}
+    extra = []
+    for f in root.rglob("*"):
+        if f.is_file():
+            rel = f.relative_to(root).as_posix()
+            if "__pycache__" in rel or rel.endswith(".pyc"):
+                continue
+            if rel not in allowed:
+                extra.append(rel)
+    if extra:
+        raise AssertionError(f"unexpected files left behind: {sorted(extra)}")
+for fn in [c1b, c2, c3, c4, c5, c6, c7]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": total}))

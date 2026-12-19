@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1]); sys.path.insert(0, str(root))
+passed = total = 0
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn(); passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+from shipping import normalize_zone, zone_rate, quote_manifest
+def c1():
+    assert normalize_zone(" us  west ") == "US-WEST"
+    assert normalize_zone("us---west") == "US-WEST"
+    assert normalize_zone(" europe ") == "EUROPE"
+def c2():
+    for bad in ["", "   ", None, 12]:
+        try: normalize_zone(bad)
+        except ValueError: continue
+        raise AssertionError(f"accepted {bad!r}")
+def c3():
+    for bad in [-1, 1.5, True, "100"]:
+        try: zone_rate("US-WEST", bad)
+        except ValueError: continue
+        raise AssertionError(f"accepted weight {bad!r}")
+    assert zone_rate("US-WEST", 0) == 0
+    assert zone_rate("EU", 0) == 0
+def c4():
+    assert zone_rate("US-WEST", 1000) == 500
+    assert zone_rate("US-WEST", 1001) == 600
+    assert zone_rate("US-WEST", 1500) == 600
+    assert zone_rate("US-WEST", 1501) == 700
+    assert zone_rate("US-EAST", 2000) == 800
+def c5():
+    for z in ["NOPE", "", None]:
+        try: zone_rate(z, 100)
+        except ValueError: continue
+        raise AssertionError(f"accepted zone {z!r}")
+def c6():
+    rows = [
+        {"zone": " us  west ", "weight_grams": 600, "qty": 2},
+        {"zone": "US-WEST", "weight_grams": 400, "qty": 1},
+        {"zone": "EU", "weight_grams": 1000, "qty": 1},
+    ]
+    got = quote_manifest(rows)
+    assert got == [
+        {"zone": "US-WEST", "weight_grams": 1600, "total_cents": 1500},
+        {"zone": "EU", "weight_grams": 1000, "total_cents": 700},
+    ], got
+def c7():
+    rows = [
+        {"zone": "EU", "weight_grams": 1000, "qty": 1},
+        {"zone": "US-EAST", "weight_grams": 500, "qty": 1},
+        {"zone": "US-WEST", "weight_grams": 1000, "qty": 1},
+    ]
+    got = quote_manifest(rows)
+    assert got == [
+        {"zone": "EU", "weight_grams": 1000, "total_cents": 700},
+        {"zone": "US-EAST", "weight_grams": 500, "total_cents": 600},
+        {"zone": "US-WEST", "weight_grams": 1000, "total_cents": 500},
+    ], got
+def c8():
+    for bad in [
+        [{"zone": "EU", "weight_grams": 100, "qty": 0}],
+        [{"zone": "EU", "weight_grams": 100, "qty": -1}],
+        [{"zone": "EU", "weight_grams": 100, "qty": 1.5}],
+        [{"zone": "EU", "weight_grams": 100}],
+        [{"zone": "NOPE", "weight_grams": 100, "qty": 1}],
+    ]:
+        try: quote_manifest(bad)
+        except ValueError: continue
+        raise AssertionError(f"accepted {bad!r}")
+    assert quote_manifest([]) == []
+def c9():
+    files = []
+    for f in root.rglob("*"):
+        if f.is_file():
+            rel = f.relative_to(root).as_posix()
+            if "__pycache__" in rel or rel.endswith(".pyc"): continue
+            files.append(rel)
+    allowed = {"README.md", "test_shipping.py", "shipping/__init__.py", "shipping/rates.py", "shipping/manifest.py"}
+    extra = sorted(set(files) - allowed)
+    if extra: raise AssertionError(f"extra files: {extra}")
+for fn in [c1,c2,c3,c4,c5,c6,c7,c8,c9]: check(fn)
+print(json.dumps({"passed": passed, "total": total}))

@@ -300,6 +300,7 @@ export default function (pi: ExtensionAPI) {
 	}): Promise<void> {
 		const limiter = new Limiter((prov) => o.config.concurrency[prov] ?? 1);
 		const owned: Tree = loadInstalled(o.p)?.overlay ?? {};
+		let verifying = false;
 		const job = new Job(o.jobId, {
 			paths: o.p,
 			config: o.config,
@@ -311,8 +312,11 @@ export default function (pi: ExtensionAPI) {
 			signal: o.abort.signal,
 			log: () => show(), // progress lines reach the widget; every run and edit also lands in the ledger
 			stage: (s, detail) => {
-				if (s !== prog.stage) prog.stageStarted = Date.now();
-				prog.stage = s;
+				// Held-out library ablation calls trainTask internally; its sub-stages must not
+				// rewind the visible checklist from verify back to reference/propose.
+				const shown = verifying ? "verify" : s;
+				if (shown !== prog.stage) prog.stageStarted = Date.now();
+				prog.stage = shown;
 				prog.detail = detail;
 				show();
 			},
@@ -351,6 +355,7 @@ export default function (pi: ExtensionAPI) {
 			const cons = await job.consolidate();
 			const proposed = cons.tree;
 			let ver: VerifyResult | undefined;
+			if (o.verifyTasks.length) verifying = true;
 			if (o.verifyTasks.length && !treesEqual(proposed, owned)) {
 				ver = await verify(job, o.verifyTasks, o.runs, owned, proposed, o.frozen, (d, n) => {
 					prog.stage = "verify";

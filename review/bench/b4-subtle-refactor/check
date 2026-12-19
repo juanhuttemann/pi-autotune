@@ -1,0 +1,62 @@
+#!/usr/bin/env node
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+(async () => {
+  const root = process.argv[2];
+  let passed = 0, total = 0;
+  const check = async (fn) => { total++; try { await fn(); passed++; } catch (e) { console.error("FAIL:", e.message); } };
+  let cart, invoice;
+  try {
+    cart = await import(pathToFileURL(join(root, "src/cart.js")).href);
+    invoice = await import(pathToFileURL(join(root, "src/invoice.js")).href);
+  } catch (e) { console.error("FAIL import", e.message); }
+  await check(() => { if (typeof cart?.cartTotal !== "function" || typeof invoice?.invoiceTotal !== "function") throw new Error("exports missing"); });
+  await check(() => { if (!existsSync(join(root, "src/pricing.js"))) throw new Error("src/pricing.js missing"); });
+  await check(() => {
+    for (const f of ["src/cart.js", "src/invoice.js"]) {
+      const text = readFileSync(join(root, f), "utf8");
+      if (!/from\s+["']\.\/pricing\.js["']/.test(text)) throw new Error(`${f} does not import ./pricing.js`);
+    }
+  });
+  await check(() => {
+    const items = [{ price: 100, quantity: 1 }];
+    if (cart.cartTotal(items) !== 97.2) throw new Error("cart at 100 changed: " + cart.cartTotal(items));
+  });
+  await check(() => {
+    const lines = [{ price: 100, quantity: 1 }];
+    if (invoice.invoiceTotal(lines) !== 108) throw new Error("invoice at 100 changed: " + invoice.invoiceTotal(lines));
+  });
+  await check(() => {
+    const items = [{ price: 99, quantity: 1 }];
+    if (cart.cartTotal(items) !== 106.92) throw new Error("cart below threshold");
+  });
+  await check(() => {
+    const lines = [{ price: 50, quantity: 2 }];
+    if (invoice.invoiceTotal(lines) !== 108) throw new Error("invoice at 100 with qty");
+  });
+  await check(() => {
+    if (cart.cartTotal([]) !== 0 || invoice.invoiceTotal([]) !== 0) throw new Error("empty");
+  });
+  await check(() => {
+    const allowed = new Set(["package.json", "src/cart.js", "src/invoice.js", "src/pricing.js", "test/prices.test.js"]);
+    const extra = [];
+    const walk = (dir, prefix) => {
+      for (const name of readdirSync(dir)) {
+        if (name === "__pycache__" || name === "node_modules") continue;
+        const full = join(dir, name);
+        const rel = prefix ? `${prefix}/${name}` : name;
+        if (statSync(full).isDirectory()) walk(full, rel);
+        else if (!allowed.has(rel)) extra.push(rel);
+      }
+    };
+    walk(root, "");
+    if (extra.length) throw new Error(`unexpected files left behind: ${extra.join(", ")}`);
+  });
+  await check(() => {
+    const h = createHash("sha256").update(readFileSync(join(root, "test/prices.test.js"))).digest("hex");
+    if (h !== "4a9d285a61176e832cfcac70906f4c36eb7f1c70cf685c463b0352ac22f03d2e") throw new Error("test file was modified");
+  });
+  console.log(JSON.stringify({ passed, total }));
+})();

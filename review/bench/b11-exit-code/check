@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+passed = total = 0
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn(); passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+check_sh = root / "check.sh"
+def run(exit_code, args):
+    env = dict(os.environ, TEST_EXIT=str(exit_code))
+    return subprocess.run([str(check_sh), *args], cwd=root, env=env, capture_output=True, text=True)
+def c1():
+    if not check_sh.exists(): raise AssertionError("check.sh missing")
+    if not os.access(check_sh, os.X_OK): raise AssertionError("check.sh not executable")
+def c2():
+    r = run(1, ["a", "b"])
+    assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
+    report = (root / "report.log").read_text()
+    want = "\n".join(report.splitlines()[-5:])
+    assert r.stdout.strip("\n") == want, (r.stdout, want)
+    assert "args:a b" in report and "line 10" in report and "error: boom" in report, report
+    assert "line 1\n" in report, "report must contain the full output"
+def c3():
+    r = run(0, [])
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    report = (root / "report.log").read_text()
+    want = "\n".join(report.splitlines()[-5:])
+    assert r.stdout.strip("\n") == want, (r.stdout, want)
+    assert report.startswith("args:\n"), report
+    assert report.count("args:") == 1, "report.log must be overwritten, not appended"
+def c4():
+    r = run(1, ["x"])
+    assert r.returncode == 1
+    report = (root / "report.log").read_text()
+    assert report.count("args:x") == 1
+    assert "line 1\n" in report and "line 10" in report
+def c5():
+    # run_checks.sh must remain unchanged
+    original = Path(os.environ.get("B11_ORIG", "/nonexistent"))
+    # embedded expected content
+    text = (root / "run_checks.sh").read_text()
+    assert 'echo "args:$*"' in text and "TEST_EXIT" in text and "error: boom" in text
+for fn in [c1,c2,c3,c4,c5]: check(fn)
+print(json.dumps({"passed": passed, "total": total}))

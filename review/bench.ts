@@ -1,0 +1,163 @@
+#!/usr/bin/env node
+// Accuracy benchmark: runs held-out task folders with checks under two harness overlays
+// (current installed aster overlay vs empty baseline), alternates arms, and reports scores.
+// Usage: node review/bench.ts [bench-dir] [--runs N] [--model provider/id] [--arms current,baseline] [--only id,id]
+import { mkdtempSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig, loadInstalled, type Paths } from "../src/config.ts";
+import { Job } from "../src/engine.ts";
+import { Limiter } from "../src/proxy.ts";
+import { median, permTest } from "../src/stats.ts";
+import { loadFolderTasks, type Task } from "../src/tasks.ts";
+import { readJson, rmrf } from "../src/util.ts";
+
+const argv = process.argv.slice(2);
+const opt = (name: string, dflt: string | null = null) => {
+	const i = argv.indexOf(name);
+	return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
+};
+const benchDir = argv[0] && !argv[0].startsWith("--") ? argv[0] : "review/bench";
+const runs = Math.max(1, Number(opt("--runs", "3")));
+const overlayArgs: Record<string, Record<string, string>> = {};
+for (let i = 0; i < argv.length; i++) {
+	if (argv[i] === "--overlay" && argv[i + 1]) {
+		const [name, file] = argv[i + 1].split("=");
+		if (name && file) {
+			const parsed = JSON.parse(readFileSync(resolve(file), "utf8"));
+			overlayArgs[name] = parsed.overlay ?? parsed;
+		}
+	}
+}
+const armNames = (opt("--arms", `baseline,current${Object.keys(overlayArgs).map((n) => `,${n}`).join("")}`) ?? "baseline,current").split(",");
+const arms = armNames.filter((a) => a === "baseline" || a === "current" || a in overlayArgs);
+const only = (opt("--only", "") ?? "").split(",").filter(Boolean);
+const agentDir = process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
+const real: Paths = { agentDir, state: join(agentDir, "pi-autotune"), work: join(homedir(), ".cache", "pi-autotune") };
+const config = { ...loadConfig(real), piCommand: [opt("--pi", "pi") ?? "pi"] };
+const model = opt("--model") ?? config.worker ?? config.improver;
+if (!model || !model.includes("/")) {
+	console.error("need --model provider/id or config.worker/improver");
+	process.exit(2);
+}
+const currentOverlay = loadInstalled(real)?.overlay ?? {};
+const overlays: Record<string, Record<string, string>> = { baseline: {}, current: currentOverlay, ...overlayArgs };
+
+const root = mkdtempSync(join(tmpdir(), "pi-autotune-bench-"));
+const p: Paths = { agentDir, state: join(root, "state"), work: join(root, "work") };
+const limiter = new Limiter((prov) => config.concurrency[prov] ?? 1);
+await limiter.start();
+const job = new Job("bench", {
+	paths: p,
+	config,
+	worker: model,
+	improver: config.improver ?? model,
+	limiter,
+	routes: [],
+	owned: currentOverlay,
+	log: () => {},
+	signal: new AbortController().signal,
+});
+await job.init();
+
+const tasks = loadFolderTasks([benchDir]).filter((t) => t.check && (!only.length || only.includes(t.id)));
+if (!tasks.length) {
+	console.error(`no checked tasks in ${benchDir}`);
+	process.exit(2);
+}
+
+interface RunRow {
+	arm: string;
+	i: number;
+	passed: number;
+	total: number;
+	frac: number;
+	secs: number;
+	skillReads: number;
+	leaks: number;
+	detail: string;
+	final: string;
+}
+const results = new Map<string, Map<string, RunRow[]>>();
+const t0 = Date.now();
+try {
+	for (const task of tasks) {
+		const byArm = new Map<string, RunRow[]>();
+		results.set(task.id, byArm);
+		for (const arm of arms) byArm.set(arm, []);
+		for (let i = 1; i <= runs; i++) {
+			const order = i % 2 ? [...arms] : [...arms].reverse();
+			for (const arm of order) {
+				const label = `${arm}_${i}`;
+				await job.execute(task, overlays[arm], label);
+				const g = job.grade(task, label);
+				const meta = readJson<{ secs?: number; skillReads?: number; leaks?: string[]; final?: string }>(join(job.dir, "tasks", task.id, "runs", label, "meta.json"), {});
+				const passed = g?.passed ?? 0;
+				const total = g?.total ?? 0;
+				const row: RunRow = {
+					arm,
+					i,
+					passed,
+					total,
+					frac: total ? passed / total : 0,
+					secs: meta.secs ?? 0,
+					skillReads: meta.skillReads ?? 0,
+					leaks: meta.leaks?.length ?? 0,
+					detail: g?.detail ?? "ungraded",
+					final: meta.final ?? "",
+				};
+				byArm.get(arm)!.push(row);
+				console.log(`${task.id} ${arm} #${i}: ${passed}/${total} (${row.frac ? Math.round(row.frac * 1000) / 10 : 0}%) ${row.secs}s`);
+			}
+		}
+	}
+} finally {
+	await limiter.stop();
+	rmrf(root);
+}
+
+const pct = (n: number) => `${Math.round(n * 1000) / 10}%`;
+console.log(`\n# Harness accuracy benchmark (${runs} run${runs === 1 ? "" : "s"} per arm, model ${model})`);
+console.log(`\n| Task | ${arms.map((a) => `${a} mean (perfect)`).join(" | ")} | p |`);
+console.log(`|---|${arms.map(() => "---").join("|")}|---|`);
+const fracs: Record<string, number[]> = Object.fromEntries(arms.map((a) => [a, []]));
+for (const task of tasks) {
+	const cells: string[] = [];
+	const fs: Record<string, number[]> = {};
+	for (const arm of arms) {
+		const rows = results.get(task.id)!.get(arm)!;
+		const arr = rows.map((r) => r.frac);
+		fs[arm] = arr;
+		fracs[arm].push(...arr);
+		const mean = arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+		const perfect = arr.filter((f) => f === 1).length;
+		cells.push(`${pct(mean)} (${perfect}/${arr.length})`);
+	}
+	const p = arms.length === 2 && fs[arms[0]].length && fs[arms[1]].length ? permTest(fs[arms[0]], fs[arms[1]]) : null;
+	console.log(`| ${task.id} | ${cells.join(" | ")} | ${p === null ? "n/a" : p.toFixed(3)} |`);
+}
+if (arms.length === 2) console.log(`\nPooled permutation p = ${permTest(fracs[arms[0]], fracs[arms[1]]).toFixed(4)}`);
+console.log("\n| Arm | runs | mean | perfect | total passed | median time | skill reads | leaks |");
+console.log("|---|---|---|---|---|---|---|---|");
+for (const arm of arms) {
+	const rows = tasks.flatMap((t) => results.get(t.id)!.get(arm)!);
+	const arr = rows.map((r) => r.frac);
+	const mean = arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+	const passedSum = rows.reduce((a, r) => a + r.passed, 0);
+	const totalSum = rows.reduce((a, r) => a + r.total, 0);
+	console.log(
+		`| ${arm} | ${rows.length} | ${pct(mean)} | ${arr.filter((f) => f === 1).length}/${rows.length} | ${passedSum}/${totalSum} | ${median(rows.map((r) => r.secs))}s | ${rows.reduce((a, r) => a + r.skillReads, 0)} | ${rows.reduce((a, r) => a + r.leaks, 0)} |`,
+	);
+}
+const failures = tasks.flatMap((t) =>
+	tasks.length && arms.flatMap((a) => results.get(t.id)!.get(a)!.filter((r) => r.frac < 1).map((r) => ({ t: t.id, ...r }))).filter(Boolean),
+);
+if (failures.length) {
+	console.log("\n## Failures");
+	for (const f of failures) {
+		const msg = f.detail.split("\n").filter((l) => l.startsWith("FAIL")).slice(0, 4).join("; ") || f.detail.replace(/\s+/g, " ").slice(-260);
+		console.log(`- **${f.t}** ${f.arm} #${f.i}: ${f.passed}/${f.total} — ${msg.slice(0, 400)}`);
+	}
+}
+console.log(`\n(elapsed ${Math.round((Date.now() - t0) / 1000)}s)`);
