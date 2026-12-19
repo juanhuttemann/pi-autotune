@@ -142,3 +142,36 @@ Job: `job12` (`job-2026-12-19T03-59-07`), ~3m40s, no lingering processes.
 
 Run a fourth task shape (feature addition with edge cases) to confirm the gate accepts
 the consolidation and the proposal actually installs.
+
+## Round 4 — 2026-12-19
+
+Task: new `review/tasks/t4` — add `median(values)` with explicit contract and named
+test cases to small Node stats fixture.
+Job: `job13` (`job-2026-12-19T04-03-40`), ~4m08s, driver exited promptly.
+
+### Findings
+
+- **Consolidation succeeded with zero validator rejections** (`rejected: [0]`, `fellBack:
+  false`): the component-field hedge fix works on a full run. Report proposed and applied
+  a clean diff: updated `APPEND_SYSTEM.md` (skill trigger + merged rules) and added
+  `skills/new-api-contract/SKILL.md`; t4 library entry added; t1/t2 revised; t3 reused.
+- Report/diff/apply flow healthy: `installed.json` and real agent dir match the proposed
+  tree, backup created, t4 workspace had only the three expected files, no scratch leak,
+  no `extension_error`/`job-error`, no lingering driver or pi children.
+- Reviewed the generated skill: task-agnostic phrasing, no workspace-specific names in the
+  harness, within `alwaysOnMax`. Notes cite library entries and contrast evidence.
+
+### Retro
+
+1. Surprised: nothing broken this round — the end-to-end path finally ran clean from
+   reference through apply with the new skill and 4-entry library.
+2. Predicted wrong: nothing material; fallback warning would have caught the prior two
+   rounds earlier, so added it to the analyzer.
+3. Slower than needed: full report is long; analyzer's new FALLBACK/missing-report warning
+   makes the next triage faster without `--full`.
+
+### Next
+
+Continue with a fresh task shape (e.g. session-based replay from a real pi session, or
+different language/CLI) and watch consolidation growth (always-on cap, skill validity,
+library reuse/retirement).
