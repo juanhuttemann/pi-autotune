@@ -3,6 +3,15 @@ import { join } from "node:path";
 import { readJson } from "./util.ts";
 
 /**
+ * Split "provider/id" into its parts. A doubled "provider/provider/id" (configs written
+ * before model ids were normalized) splits into provider + "provider/id" as the rest.
+ */
+export function splitModelId(m: string): [string, string] {
+	const i = m.indexOf("/");
+	return i < 0 ? [m, ""] : [m.slice(0, i), m.slice(i + 1)];
+}
+
+/**
  * Normalize a model reference to "provider/id". pi 1.8 session files and message events
  * already store `model` as "provider/id" (e.g. "arc-inference/qwen4-35b-a3b-unlocked"), while
  * `model.id` alone is "qwen4-35b-a3b-unlocked". Building `${provider}/${model}` on top of that
