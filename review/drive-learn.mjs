@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+// drive-learn.mjs — runs a /learn job non-interactively over pi's RPC mode.
+//
+// Usage: node review/drive-learn.mjs <taskdir> <logfile> [--improver P/M] [--answer yes|no|cancel]
+//   taskdir: folder with task.md + workspace/
+//   logfile: JSONL transcript of everything that happens (events, UI dialogs, notifications)
+//
+// Exit codes: 0 job finished, 2 job failed, 3 usage/transport error.
+import { spawn } from "node:child_process";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const argv = process.argv.slice(2);
+const taskdir = argv[0];
+const logfile = argv[1];
+const opt = (name, dflt) => {
+	const i = argv.indexOf(name);
+	return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
+};
+const improver = opt("--improver", null);
+const answer = opt("--answer", "yes"); // what to answer the final Apply prompt with
+const repo = process.env.PI_AUTOTUNE_REPO || "~/pi-autotune";
+const agentDir = process.env.PI_AGENT_DIR || "~/.pi/agent";
+const idleMs = Number(opt("--idle-ms", 30 * 60 * 1000)); // no output for this long => give up
+
+if (!taskdir || !logfile || !existsSync(join(resolve(taskdir), "task.md"))) {
+	console.error("usage: drive-learn.mjs <taskdir> <logfile> [--improver provider/model] [--answer yes|no|cancel]");
+	process.exit(3);
+}
+writeFileSync(logfile, "");
+const log = (obj) => appendFileSync(logfile, JSON.stringify({ t: Date.now(), ...obj }) + "\n");
+
+const child = spawn("pi", ["--mode", "rpc", "--no-session", "-e", join(repo, "src/index.ts")], {
+	cwd: resolve(taskdir),
+	env: { ...process.env, PI_SKIP_VERSION_CHECK: "1", PI_CODING_AGENT_DIR: agentDir },
+	stdio: ["pipe", "pipe", "pipe"],
+});
+let outBuf = "";
+let idleTimer;
+const bump = () => {
+	clearTimeout(idleTimer);
+	idleTimer = setTimeout(() => {
+		log({ kind: "driver", note: `idle for ${idleMs}ms, killing` });
+		child.kill("SIGKILL");
+	}, idleMs);
+};
+const send = (obj) => child.stdin.write(JSON.stringify(obj) + "\n");
+let settled = false;
+const done = (code) => {
+	if (settled) return;
+	settled = true;
+	clearTimeout(idleTimer);
+	child.kill("SIGKILL");
+	process.exit(code);
+};
+
+let sawReport = false;
+
+child.stdout.on("data", (c) => {
+	outBuf += c.toString();
+	let i;
+	while ((i = outBuf.indexOf("\n")) >= 0) {
+		const line = outBuf.slice(0, i);
+		outBuf = outBuf.slice(i + 1);
+		if (!line.trim()) continue;
+		let ev;
+		try {
+			ev = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		bump();
+		log({ kind: "event", ev });
+
+		if (ev.type === "extension_ui_request") {
+			const m = ev.method;
+			if (m === "select") {
+				let value;
+				if (improver && ev.options?.includes(improver)) value = improver;
+				else value = ev.options?.[0];
+				if (value === undefined) log({ kind: "driver", note: "select unanswered: " + ev.title, options: ev.options });
+				send(value === undefined ? { type: "extension_ui_response", id: ev.id, cancelled: true } : { type: "extension_ui_response", id: ev.id, value });
+			} else if (m === "confirm") {
+				let confirmed = answer !== "cancel";
+				if (ev.title?.includes("Apply these changes")) confirmed = answer === "yes";
+				if (ev.title?.includes("Undo")) confirmed = false; // never undo in the driver
+				send({ type: "extension_ui_response", id: ev.id, confirmed });
+			} else if (m === "input") {
+				send({ type: "extension_ui_response", id: ev.id, value: improver || "" });
+			}
+		}
+		if (ev.type === "message_end" && ev.message?.customType === "pi-autotune-report") sawReport = true;
+		if ((ev.type === "agent_settled" || ev.type === "agent_end") && sawReport) setTimeout(() => done(0), 3000);
+	}
+});
+
+child.stderr.on("data", (c) => log({ kind: "stderr", text: c.toString() }));
+child.on("exit", (code, sig) => {
+	log({ kind: "driver", note: "pi exited", code, sig });
+	done(code === 0 ? 0 : 2);
+});
+
+bump();
+send({ type: "prompt", message: `/learn ${resolve(taskdir)}` });

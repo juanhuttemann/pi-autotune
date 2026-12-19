@@ -5,7 +5,7 @@ import { type Args, parseArgs, USAGE } from "./args.ts";
 import { type Config, loadConfig, loadInstalled, paths, saveConfig } from "./config.ts";
 import { Job, STAGES, type TaskSummary } from "./engine.ts";
 import { install, undo } from "./install.ts";
-import { familiarModels, searchModels } from "./pick.ts";
+import { familiarModels, normalizeModelId, searchModels } from "./pick.ts";
 import { type PickerState, rankModels, renderPicker } from "./picker.ts";
 import { CHILD_ENV } from "./pi.ts";
 import { Library } from "./library.ts";
@@ -162,8 +162,7 @@ export default function (pi: ExtensionAPI) {
 				if (!pick) return;
 				config.improver = pick;
 				saveConfig(p, config);
-				return void ctx.ui.notify(`Improver: ${pick}${later}.`, "info");
-			}
+				return void ctx.ui.notify(`Improver: ${pick}${later}.`, "info");			}
 			if (running) return void ctx.ui.notify('Already learning in the background.\nTo cancel: "/learn stop"', "info");
 
 			// ---------------------------------------------------------------- what to learn from
@@ -200,7 +199,7 @@ export default function (pi: ExtensionAPI) {
 
 			// ---------------------------------------------------------------- one-time setup
 			const config = loadConfig(p);
-			const current = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+			const current = ctx.model ? normalizeModelId(ctx.model.provider, ctx.model.id) : undefined;
 			const worker = config.worker ?? sessionModel ?? current;
 			if (!worker) return void ctx.ui.notify("No model selected. Pick one with /model first.", "error");
 			if (!config.improver) {
@@ -208,20 +207,27 @@ export default function (pi: ExtensionAPI) {
 				if (!pick) return;
 				config.improver = pick;
 			}
-			const improver = config.improver;
 			const routes: Array<{ provider: string; baseUrl: string }> = [];
-			for (const m of [worker, improver]) {
+			for (const role of ["worker", "improver"] as const) {
+				const m = config[role]!;
 				const [prov, ...rest] = m.split("/");
 				const model = ctx.modelRegistry.find(prov, rest.join("/"));
 				if (!model) return void ctx.ui.notify(`Model ${m} is not available. Check /model, or edit ${join(p.state, "config.json")}.`, "error");
+				// A config written before model ids were normalized may carry a doubled
+				// "provider/provider/id": repair it once so the job (and future runs) use the real id.
+				const fixed = normalizeModelId(model.provider, model.id);
+				if (fixed && fixed !== m) {
+					config[role] = fixed;
+				}
 				if (model.baseUrl && !routes.some((r) => r.provider === prov)) routes.push({ provider: prov, baseUrl: model.baseUrl });
 				// Never assume a server can take parallel requests: local ones get 1. Cloud APIs
 				// get 4. Both are shown when /learn starts and can be changed in the config.
 				if (config.concurrency[prov] === undefined) config.concurrency[prov] = !model.baseUrl || looksLocal(model.baseUrl) ? 1 : 4;
 			}
 			saveConfig(p, config);
-
-			// ---------------------------------------------------------------- go (background)
+			// After the repair pass above: the ids the job actually runs with.
+			const workerModel = config.worker ?? worker;
+			const improver = config.improver;
 			const runs = args.runs ?? config.verifyRuns;
 			// Learning: per task 1 replay + up to 2 candidates + 1 check. Verifying: current vs proposed
 			// (2 × runs per task), plus, once the library has entries, the library test (two
@@ -236,7 +242,7 @@ export default function (pi: ExtensionAPI) {
 				const ok = await ctx.ui.confirm(
 					"Run the held-out check?",
 					[
-						`Up to ${workerRuns} runs of ${worker} (${tasks.length * 4} to learn, ${workerRuns - tasks.length * 4} to verify${libEntries ? `, including the library ablation` : ""}).`,
+						`Up to ${workerRuns} runs of ${workerModel} (${tasks.length * 4} to learn, ${workerRuns - tasks.length * 4} to verify${libEntries ? `, including the library ablation` : ""}).`,
 						"That is real model time on your worker. /learn ... --yes skips this question.",
 					].join("\n"),
 				);
@@ -246,8 +252,8 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify(
 				[
 					verifyTasks.length
-						? `Learning in the background: up to ${workerRuns} runs of ${worker} (${tasks.length * 4} to learn, ${workerRuns - tasks.length * 4} to verify), studied by ${improver}.`
-						: `Learning in the background: up to ${workerRuns} runs of ${worker} (1 replay of your task, up to 2 candidate fixes, 1 check of the merged fix)${tasks.length > 1 ? ` per task × ${tasks.length}` : ""}, studied by ${improver}.`,
+						? `Learning in the background: up to ${workerRuns} runs of ${workerModel} (${tasks.length * 4} to learn, ${workerRuns - tasks.length * 4} to verify), studied by ${improver}.`
+						: `Learning in the background: up to ${workerRuns} runs of ${workerModel} (1 replay of your task, up to 2 candidate fixes, 1 check of the merged fix)${tasks.length > 1 ? ` per task × ${tasks.length}` : ""}, studied by ${improver}.`,
 					`Requests at once: ${Object.entries(config.concurrency).map(([k, v]) => `${k} ${v}`).join(", ")} (change in ${join(p.state, "config.json")}).`,
 					"Keep working. Nothing in your pi changes until you say yes at the end.",
 					'To cancel: "/learn stop"',
@@ -256,7 +262,7 @@ export default function (pi: ExtensionAPI) {
 				"info",
 			);
 			const frozen = Object.fromEntries(verifyTasks.map((t) => [t.id, t.fingerprint()]));
-			void runJob({ jobId, p, config, worker, improver, routes, tasks, verifyTasks, runs, frozen, abort }).finally(() => {
+			void runJob({ jobId, p, config, worker: workerModel, improver, routes, tasks, verifyTasks, runs, frozen, abort }).finally(() => {
 				running = undefined;
 				unmountWidget();
 			});

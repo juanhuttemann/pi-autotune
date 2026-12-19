@@ -3,6 +3,20 @@ import { join } from "node:path";
 import { readJson } from "./util.ts";
 
 /**
+ * Normalize a model reference to "provider/id". pi 1.8 session files and message events
+ * already store `model` as "provider/id" (e.g. "arc-inference/qwen4-35b-a3b-unlocked"), while
+ * `model.id` alone is "qwen4-35b-a3b-unlocked". Building `${provider}/${model}` on top of that
+ * doubles the provider. Accept both forms and any thinking suffix.
+ */
+export function normalizeModelId(provider: string | undefined, model: string | undefined): string | null {
+	if (!model) return null;
+	const id = model.split(":")[0];
+	if (!id) return null;
+	if (id.includes("/")) return id; // already provider/id
+	return provider ? `${provider}/${id}` : null;
+}
+
+/**
  * The models this user actually uses, best first: their default model, their scoped
  * models, then the models that answered most in their recent sessions.
  */
@@ -28,7 +42,10 @@ export function familiarModels(agentDir: string, scoped: string[], recentFiles =
 				if (!line.includes('"assistant"')) continue;
 				try {
 					const m = JSON.parse(line).message as { role?: string; provider?: string; model?: string } | undefined;
-					if (m?.role === "assistant" && m.provider && m.model) counts.set(`${m.provider}/${m.model}`, (counts.get(`${m.provider}/${m.model}`) ?? 0) + 1);
+					if (m?.role === "assistant" && m.provider && m.model) {
+						const ref = normalizeModelId(m.provider, m.model);
+						if (ref) counts.set(ref, (counts.get(ref) ?? 0) + 1);
+					}
 				} catch {
 					/* partial line */
 				}

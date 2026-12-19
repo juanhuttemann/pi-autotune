@@ -3,6 +3,7 @@ import { basename, join, relative, resolve, sep } from "node:path";
 import { parseEvents } from "./events.ts";
 import { HEAVY, type EditCall, type SnapMeta, snapDir } from "./snapshot.ts";
 import { definedNames, distinctiveNames } from "./surface.ts";
+import { normalizeModelId } from "./pick.ts";
 import { readTree, treeDiff } from "./tree.ts";
 import { mkdirp, readJson, rmrf, runProc, sha256 } from "./util.ts";
 
@@ -187,7 +188,10 @@ export function readSession(file: string): SessionRecord {
 			const text = (typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text").map((b) => b.text ?? "").join("") : "").trim();
 			if (text && !text.startsWith("/")) prompts.push(text);
 		} else if (m.role === "assistant") {
-			if (m.provider && m.model) models.set(`${m.provider}/${m.model}`, (models.get(`${m.provider}/${m.model}`) ?? 0) + 1);
+			if (m.provider && m.model) {
+				const ref = normalizeModelId(m.provider, m.model);
+				if (ref) models.set(ref, (models.get(ref) ?? 0) + 1);
+			}
 			for (const b of (Array.isArray(m.content) ? m.content : []) as Array<{ type?: string; name?: string; arguments?: Record<string, unknown> }>) {
 				if (b.type !== "toolCall") continue;
 				const a = b.arguments ?? {};

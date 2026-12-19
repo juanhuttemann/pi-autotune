@@ -11,7 +11,7 @@ import { parseArgs } from "../src/args.ts";
 import { renderProgress } from "../src/widget.ts";
 import { rankModels, renderPicker } from "../src/picker.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { familiarModels, searchModels } from "../src/pick.ts";
+import { familiarModels, normalizeModelId, searchModels } from "../src/pick.ts";
 import { checkConsolidateNotes } from "../src/engine.ts";
 import type { Paths } from "../src/config.ts";
 import { leakHits, parseEvents } from "../src/events.ts";
@@ -502,6 +502,16 @@ test("model picker: the user's own models first, typed search for the rest", () 
 	assert.deepEqual(searchModels(all, ""), []);
 });
 
+test("normalizeModelId: bare id, provider/id, thinking suffix — never doubled", () => {
+	// pi 1.8 stores message.model as "provider/id"; naively prefixing again doubles the provider.
+	assert.equal(normalizeModelId("arc-inference", "arc-inference/qwen4-35b-a3b-unlocked"), "arc-inference/qwen4-35b-a3b-unlocked");
+	assert.equal(normalizeModelId("vllm", "q"), "vllm/q");
+	assert.equal(normalizeModelId("vllm", "q:high"), "vllm/q");
+	assert.equal(normalizeModelId("vllm", "openai/gpt:high"), "openai/gpt");
+	assert.equal(normalizeModelId(undefined, "q"), null);
+	assert.equal(normalizeModelId("vllm", undefined), null);
+});
+
 test("progress widget: readable, fits the width, compact when narrow, no internal labels", () => {
 	const steps = ["reference", "propose", "probe", "compose", "check", "reflect", "merge"];
 	const p = { task: "my-project", taskNo: 1, tasks: 1, steps, stage: "probe", detail: "testing 2 candidates (1/2)", started: 0, stageStarted: 100_000, state: "running" as const };
@@ -535,6 +545,22 @@ test("timeout kills the whole tree, even a child that escaped with setsid and ho
 	assert.ok(Date.now() - t0 < 6000, `took ${Date.now() - t0}ms`);
 	const left = execFileSync("sh", ["-c", "pgrep -f '^sleep 30$' || true"]).toString().trim();
 	assert.equal(left, "", "no sleep left running");
+});
+
+test("the settle watcher kills a finished process that lingers holding its pipe", async () => {
+	// The pi child emits agent_settled and then can hold its stdout open for minutes
+	// (keep-alive connection). Without the settle watcher the caller would wait out timeoutMs.
+	const t0 = Date.now();
+	const r = await runProc("sh", ["-c", "echo '{\"type\":\"agent_settled\"}'; exec sleep 30"], {
+		timeoutMs: 30_000,
+		settle: { pattern: /agent_settled/, graceMs: 300 },
+	});
+	assert.equal(r.code, null, "killed after settling, not exited cleanly");
+	assert.match(r.stdout, /agent_settled/, "output before the kill is kept");
+	assert.ok(Date.now() - t0 < 6000, `took ${Date.now() - t0}ms`);
+	const r2 = await runProc("sh", ["-c", "echo done"]); // no settle watcher: normal exit still works
+	assert.equal(r2.code, 0);
+	assert.equal(r2.stdout.trim(), "done");
 });
 
 test("searchable model picker: yours first, every word anywhere, exact and closer first", () => {

@@ -87,6 +87,8 @@ export interface ProcResult {
 	stdout: string;
 	stderr: string;
 	timedOut: boolean;
+	/** Kill the process (and its tree) now; a no-op once it exited. */
+	kill(): void;
 }
 
 /**
@@ -101,6 +103,14 @@ export function runProc(
 		cwd?: string;
 		env?: NodeJS.ProcessEnv;
 		timeoutMs?: number;
+		/**
+		 * A pattern that marks the process's real work as done (pi emits agent_settled). Once a
+		 * chunk matches, kill the process after graceMs if it is still alive: a process that
+		 * lingers holding its pipes open would otherwise hang the caller until timeoutMs.
+		 * The pattern is matched against a rolling tail of the stream, so it may straddle
+		 * chunk boundaries.
+		 */
+		settle?: { pattern: RegExp; graceMs: number };
 		signal?: AbortSignal;
 		stdoutFile?: (chunk: Buffer) => void;
 		maxCapture?: number;
@@ -154,7 +164,19 @@ export function runProc(
 			: undefined;
 		const onAbort = () => kill();
 		opts.signal?.addEventListener("abort", onAbort, { once: true });
+		// Settled-detection: a rolling tail so a marker split across chunks still matches.
+		let tail = "";
+		let settleTimer: ReturnType<typeof setTimeout> | undefined;
+		const watchSettle = (s: string) => {
+			if (!opts.settle || settleTimer) return;
+			tail = (tail + s).slice(-4096);
+			if (opts.settle.pattern.test(tail)) {
+				settleTimer = setTimeout(kill, opts.settle.graceMs);
+				settleTimer.unref?.();
+			}
+		};
 		child.stdout.on("data", (c: Buffer) => {
+			watchSettle(c.toString());
 			opts.stdoutFile?.(c);
 			if (!full) {
 				stdout += c.toString();
@@ -162,6 +184,7 @@ export function runProc(
 			}
 		});
 		child.stderr.on("data", (c: Buffer) => {
+			watchSettle(c.toString());
 			if (!full) {
 				stderr += c.toString();
 				if (stderr.length >= max) full = true;
@@ -172,8 +195,9 @@ export function runProc(
 			finished = true;
 			if (grace) clearTimeout(grace);
 			if (timer) clearTimeout(timer);
+			if (settleTimer) clearTimeout(settleTimer);
 			opts.signal?.removeEventListener("abort", onAbort);
-			resolve({ code, stdout, stderr, timedOut });
+			resolve({ code, stdout, stderr, timedOut, kill });
 		};
 		child.on("error", (e) => {
 			stderr += String(e);

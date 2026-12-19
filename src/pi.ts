@@ -42,7 +42,11 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 	env.PI_SKIP_VERSION_CHECK = "1";
 	env[CHILD_ENV] = "1"; // pi-autotune stays inert inside the pi processes it starts
 	const [cmd, ...pre] = piCommand(r.command);
+	// r.model is "provider/id"; pi also accepts "provider/id" for --model, but a thinking
+	// suffix or a stray second provider would confuse it. Pass the bare parts.
 	const slash = r.model.indexOf("/");
+	const provider = r.model.slice(0, slash);
+	const id = r.model.slice(slash + 1).split(":")[0];
 	const args = [
 		...pre,
 		"--mode",
@@ -50,25 +54,30 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 		"--no-session",
 		...(r.flags ?? []),
 		"--provider",
-		r.model.slice(0, slash),
+		provider,
 		"--model",
-		r.model.slice(slash + 1),
+		id,
 		"--",
 		r.prompt,
 	];
 	const out = createWriteStream(r.eventsPath);
+	// Watch the event stream, not just process liveness: once pi reports agent_settled (or
+	// agent_end) its work is done, but the process can linger — a keep-alive connection, a
+	// child holding the pipe. runProc kills it after a grace period; the events are already
+	// on disk and parseEvents reads exactly those.
 	const t0 = Date.now();
-	const p = await runProc(cmd, args, {
+	const proc = await runProc(cmd, args, {
 		cwd: r.cwd,
 		env,
 		timeoutMs: r.timeoutSec * 1000,
+		settle: { pattern: /"type":"agent_(settled|end)"/, graceMs: 60_000 },
 		signal: r.signal,
 		stdoutFile: (c) => out.write(c),
 		maxCapture: 1,
 	});
 	await new Promise<void>((resolve) => out.end(resolve));
 	const secs = Math.round((Date.now() - t0) / 100) / 10;
-	writeText(r.eventsPath.replace(/\.jsonl$/, ".stderr"), p.stderr);
+	writeText(r.eventsPath.replace(/\.jsonl$/, ".stderr"), proc.stderr);
 	const stats = parseEvents(readFileSync(r.eventsPath, "utf8"));
-	return { ...stats, rc: p.timedOut ? "timeout" : p.code, secs, stderrTail: p.stderr.slice(-2000) };
+	return { ...stats, rc: proc.timedOut ? "timeout" : proc.code, secs, stderrTail: proc.stderr.slice(-2000) };
 }
