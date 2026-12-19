@@ -1,14 +1,22 @@
 #!/usr/bin/env node
 // drive-learn.mjs — runs a /learn job non-interactively over pi's RPC mode.
 //
-// Usage: node review/drive-learn.mjs <taskdir> <logfile> [--improver P/M] [--answer yes|no|cancel]
-//   taskdir: folder with task.md + workspace/
+// Usage: node review/drive-learn.mjs <taskdir> <logfile> [options]
+//   taskdir: folder with task.md + workspace/ (or the working dir when --session is given)
 //   logfile: JSONL transcript of everything that happens (events, UI dialogs, notifications)
+//   --improver P/M          model for the improver picker
+//   --answer yes|no|cancel  answer to the Apply prompt
+//   --verify <dir>          pass --verify <dir> to /learn
+//   --runs <n>              pass --runs <n> to /learn
+//   --yes                   pass --yes to /learn (skip cost confirmation)
+//   --session <file>        open a saved pi session and run /learn with no task folder
 //
 // Exit codes: 0 job finished, 2 job failed, 3 usage/transport error.
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const argv = process.argv.slice(2);
 const taskdir = argv[0];
@@ -19,22 +27,32 @@ const opt = (name, dflt) => {
 };
 const improver = opt("--improver", null);
 const answer = opt("--answer", "yes"); // what to answer the final Apply prompt with
-const repo = process.env.PI_AUTOTUNE_REPO || "~/pi-autotune";
-const agentDir = process.env.PI_AGENT_DIR || "~/.pi/agent";
+const verifyDir = opt("--verify", null);
+const runs = opt("--runs", null);
+const yes = argv.includes("--yes");
+const sessionFile = opt("--session", null);
+const repo = process.env.PI_AUTOTUNE_REPO || resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const agentDir = process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
 const idleMs = Number(opt("--idle-ms", 30 * 60 * 1000)); // no output for this long => give up
 
-if (!taskdir || !logfile || !existsSync(join(resolve(taskdir), "task.md"))) {
-	console.error("usage: drive-learn.mjs <taskdir> <logfile> [--improver provider/model] [--answer yes|no|cancel]");
+if (!taskdir || !logfile || (!sessionFile && !existsSync(join(resolve(taskdir), "task.md"))) || (sessionFile && !existsSync(resolve(sessionFile)))) {
+	console.error(
+		"usage: drive-learn.mjs <taskdir> <logfile> [--improver provider/model] [--answer yes|no|cancel] [--verify dir] [--runs n] [--yes] [--session file]",
+	);
 	process.exit(3);
 }
 writeFileSync(logfile, "");
 const log = (obj) => appendFileSync(logfile, JSON.stringify({ t: Date.now(), ...obj }) + "\n");
 
-const child = spawn("pi", ["--mode", "rpc", "--no-session", "-e", join(repo, "src/index.ts")], {
-	cwd: resolve(taskdir),
-	env: { ...process.env, PI_SKIP_VERSION_CHECK: "1", PI_CODING_AGENT_DIR: agentDir },
-	stdio: ["pipe", "pipe", "pipe"],
-});
+const child = spawn(
+	"pi",
+	["--mode", "rpc", ...(sessionFile ? ["--session", resolve(sessionFile)] : ["--no-session"]), "-e", join(repo, "src/index.ts")],
+	{
+		cwd: resolve(taskdir),
+		env: { ...process.env, PI_SKIP_VERSION_CHECK: "1", PI_CODING_AGENT_DIR: agentDir },
+		stdio: ["pipe", "pipe", "pipe"],
+	},
+);
 let outBuf = "";
 let idleTimer;
 const bump = () => {
@@ -118,4 +136,9 @@ child.on("exit", (code, sig) => {
 });
 
 bump();
-send({ type: "prompt", message: `/learn ${resolve(taskdir)}` });
+const learn = ["/learn"];
+if (!sessionFile) learn.push(resolve(taskdir));
+if (verifyDir) learn.push("--verify", resolve(verifyDir));
+if (runs) learn.push("--runs", String(runs));
+if (yes) learn.push("--yes");
+send({ type: "prompt", message: learn.join(" ") });
