@@ -294,3 +294,15 @@ Findings:
 Consider a consolidation-prompt guard: when the validator says a skill name is
 "already installed", the consolidator must distinguish *overlay-owned* from
 *user-installed* before dropping. Next round: session-based replay or a Go task.
+
+### Post-round fix (same round)
+
+Root cause of the job16 skill removal found: `refreshSkills()` adds the owned
+overlay's skill names into `existingSkills`, and the validator reports any
+proposed skill colliding with `existingSkills` as "already installed" — so the
+consolidator concluded the user owned `new-api-contract`/`spec-conformance`
+(which are overlay-owned) and dropped them, and `installedContext()` also
+presented them as user skills. Fix: `ValidateOpts.ownedSkills` exempts
+previously-installed skills from the collision check, and the installed-context
+line lists only skills not owned by the tool. Regression test added (44 tests).
+Also updated autotune-loop SKILL.md quirks.
