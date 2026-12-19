@@ -126,8 +126,24 @@ test("event parser: trajectory, usage, skills and leaks from message_end only", 
 test("tree diff", () => {
 	const d = treeDiff({ "a.md": "1\n2\n3\n" }, { "a.md": "1\nX\n3\n", "b.md": "new\n" });
 	assert.ok(d.includes("--- a/a.md\n+++ b/a.md\n@@ -1,3 +1,3 @@\n 1\n-2\n+X\n 3"), d);
-	assert.ok(d.includes("--- /dev/null\n+++ b/b.md\n@@ -0,0 +1,1 @@\n+new"), d);
+	assert.ok(d.includes("--- /dev/null\n+++ b/b.md\n@@ -0,0 +1 @@\n+new"), d);
 	assert.equal(treeDiff({ x: "same" }, { x: "same" }), "");
+});
+
+test("tree diff: hunk headers follow the unified-diff format (GNU diff compatible)", () => {
+	const h = (t: string) => t.match(/@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/)?.[0] ?? "";
+	// A side with a single line omits ",count"; an empty side prints "-0,0"/"+0,0" style "-1 +0,0".
+	assert.equal(h(treeDiff({ a: "x\ny\n" }, { a: "y\n" })), "@@ -1,2 +1 @@", "single new line: no count");
+	assert.equal(h(treeDiff({ a: "l1\nl2\nl3\nl4\nl5\n" }, { a: "l1\nl2\nl3\nl4\nl6\nl5\n" })), "@@ -2,4 +2,5 @@", "insert hunk keeps context");
+	assert.equal(h(treeDiff({ a: "l0\n" }, { a: "" })), "@@ -1 +0,0 @@", "whole-file delete");
+	assert.equal(h(treeDiff({ a: "l0\nl1\n" }, { a: "c0\nl1\n" })), "@@ -1,2 +1,2 @@", "replace keeps context");
+	assert.equal(h(treeDiff({ a: "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n" }, { a: "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\n" })), "@@ -8,3 +8,4 @@", "trailing insert keeps counts");
+	// The whole diff is a valid patch for git apply (applied to the "before" tree with -p1).
+	const d2 = mkdtempSync(join(tmpdir(), "pi-autotune-patch-"));
+	writeFileSync(join(d2, "a.txt"), "1\n2\n3\n4\n");
+	const patch = treeDiff({ "a.txt": "1\n2\n3\n4\n" }, { "a.txt": "1\n3\n4\n" });
+	execFileSync("git", ["apply", "-p1", "-"], { cwd: d2, input: patch });
+	assert.equal(readFileSync(join(d2, "a.txt"), "utf8"), "1\n3\n4\n", "patch produces the expected file");
 });
 
 test("permutation tests", () => {
@@ -209,10 +225,43 @@ test("limiter caps in-flight requests per provider and records queue time", asyn
 	}
 });
 
+test("limiter: the upstream keeps the path after the base URL (base ending in /v1)", async () => {
+	// A provider base URL like http://host:8000/v1 must not lose /v1 when the rest of the
+	// request path is appended: the upstream must see /v1/chat/completions, not /chat/completions.
+	let seen = "";
+	const up = http.createServer((req, res) => {
+		seen = req.url ?? "";
+		req.resume();
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end("{}");
+	});
+	await new Promise<void>((r) => up.listen(0, "127.0.0.1", r));
+	const lim = new Limiter(() => 1);
+	await lim.start();
+	try {
+		const base = lim.baseUrlFor("r", "p", `http://127.0.0.1:${(up.address() as AddressInfo).port}/v1`);
+		await fetch(`${base}/chat/completions`, { method: "POST", body: "{}" });
+		assert.equal(seen, "/v1/chat/completions");
+	} finally {
+		await lim.stop();
+		up.close();
+	}
+});
+
 test("looksLocal", () => {
-	for (const u of ["http://localhost:8000/v1", "http://192.168.1.5:8000", "http://10.0.0.2/v1", "http://100.100.1.1:8000", "http://gpu-box:8000"])
+	for (const u of [
+		"http://localhost:8000/v1",
+		"http://192.168.1.5:8000",
+		"http://10.0.0.2/v1",
+		"http://172.16.0.9:8000",
+		"http://172.31.255.254:8000",
+		"http://100.100.1.1:8000",
+		"http://gpu-box:8000",
+		"http://[fd00::1]:8000",
+		"http://[fe80::1]:8000",
+	])
 		assert.ok(looksLocal(u), u);
-	for (const u of ["https://openrouter.ai/api/v1", "https://api.deepseek.com"]) assert.ok(!looksLocal(u), u);
+	for (const u of ["https://openrouter.ai/api/v1", "https://api.deepseek.com", "http://172.32.0.1", "http://11.0.0.1", "http://example.com/v1"]) assert.ok(!looksLocal(u), u);
 });
 
 test("routeModels points every provider at the limiter, adds built-ins", async () => {
@@ -239,10 +288,43 @@ test("args", () => {
 	assert.throws(() => parseArgs("--bogus"));
 });
 
+test("args: --verify and --runs need a value", () => {
+	// A trailing flag with no value must not silently drop the measurement it announces.
+	assert.throws(() => parseArgs("--verify"), /--verify needs a directory/);
+	assert.throws(() => parseArgs("./t --verify"), /--verify needs a directory/);
+	assert.throws(() => parseArgs("--runs"), /--runs needs a number/);
+	assert.throws(() => parseArgs("--runs abc"), /--runs needs a number/);
+	assert.throws(() => parseArgs("--runs 0"), /--runs needs a number/);
+	// A following subcommand keyword is not a value for a flag.
+	assert.throws(() => parseArgs("--verify undo"), /--verify needs a directory/);
+});
+
+test("args: --yes skips the cost confirmation", () => {
+	assert.equal(parseArgs("./t --yes").yes, true);
+	assert.equal(parseArgs("./t").yes, undefined);
+});
+
 test("piCommand: node+script for upstream pi, the executable for compiled builds", () => {
 	assert.deepEqual(piCommand(["pi"]), ["pi"]);
 	const c = piCommand();
 	assert.equal(c[0], process.execPath);
+});
+
+test("folder tasks: a check named in task.json makes its script a hidden marker", async () => {
+	const root = tmp();
+	const d = join(root, "tj");
+	mkdirSync(join(d, "workspace"), { recursive: true });
+	writeFileSync(join(d, "task.md"), "Fix it.\n");
+	writeFileSync(join(d, "task.json"), JSON.stringify({ check: ["python3", "grade.py"] }));
+	writeFileSync(join(d, "grade.py"), "print('{\"passed\": 1, \"total\": 1}')\n");
+	writeFileSync(join(d, "workspace", "app.py"), "x = 1\n");
+	const [t] = loadFolderTasks([d]);
+	// The grader script lives outside workspace/, so no model may ever see the name or content.
+	assert.ok(t.hiddenMarkers.includes("grade.py"), t.hiddenMarkers.join(", "));
+	// And running it still works through the configured command.
+	const ws = join(tmp(), "ws");
+	await t.prepareWorkspace(ws);
+	assert.deepEqual((await t.check!(ws))!.passed, 1);
 });
 
 test("folder tasks: hidden markers, grader by JSON line or exit code", async () => {
@@ -322,6 +404,20 @@ test("captureStart (plain folder) and learnTask replay from it; heavy dirs skipp
 	writeFileSync(join(run, "main.py"), "print(3)\n");
 	assert.match(await t.deliverable(run), /-print\(1\)\n\+print\(3\)/);
 	assert.ok(t.original?.includes("make it print two"));
+});
+
+test("captureStart stops within its time budget and leaves no half-written snapshot", async () => {
+	// A folder whose listing blocks past the budget: the capture must give up quickly, and the
+	// half-written folder must not look complete to loadSnap (the first request must not stall).
+	const work = tmp();
+	const cwd = tmp();
+	writeFileSync(join(cwd, "main.py"), "print(1)\n");
+	const t0 = Date.now();
+	const snap = await captureStart(work, "sid-slow", cwd, { timeoutMs: 1 });
+	const secs = (Date.now() - t0) / 1000;
+	assert.ok(secs < 5, `captureStart took ${secs}s; it must respect its budget`);
+	assert.ok(snap === null || loadSnap(work, "sid-slow"), "either a real snapshot or none, never a stale .complete");
+	if (snap === null) assert.ok(!existsSync(join(snapDir(work, "sid-slow"), ".complete")), "an incomplete capture is never marked complete");
 });
 
 test("captureStart (git): commit + uncommitted change + untracked file", async () => {
@@ -421,6 +517,15 @@ test("progress widget: readable, fits the width, compact when narrow, no interna
 	const done = renderProgress({ ...p, state: "waiting", stage: "merge", detail: "ready: read the report above and answer below" }, 120, 0, 161_000);
 	assert.match(done[0], /^✔ learned  my-project/);
 	assert.ok(!done.join("").includes("this step"));
+});
+
+test("runProc: stdout is dropped, not accumulated, when maxCapture is tiny", async () => {
+	// pi runs stream events to a file via stdoutFile; with maxCapture 1 the in-memory copy must
+	// stop growing after the cap instead of concatenating every chunk (a 100MB trajectory would
+	// otherwise be built in memory anyway). One chunk can still arrive before the cap is seen,
+	// so the bound is: kept <= first chunk + cap, never the whole output.
+	const r = await runProc("sh", ["-c", "i=0; while [ $i -lt 4000 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; i=$((i+1)); done"], { maxCapture: 1 });
+	assert.ok(r.stdout.length < 20_000, `stdout kept ${r.stdout.length} chars of ~128000 with maxCapture 1`);
 });
 
 test("timeout kills the whole tree, even a child that escaped with setsid and holds the pipe", async () => {

@@ -67,6 +67,81 @@ test("library units: containment, provenance, domain, retirement", () => {
 	assert.ok(existsSync(join(lib.dir, "_archive", "e1", "EXPERIENCE.md")), "retired entries are archived, not deleted");
 });
 
+test("skills created while a job runs are still rejected (collision list refreshed, not snapshot-only)", async () => {
+	const root = tmp();
+	const { job, limiter } = await newJob("job-skills");
+	try {
+		// The user creates a skill in their real agent dir after the job started.
+		mkdirSync(join(job.d.paths.agentDir, "skills", "late-skill"), { recursive: true });
+		writeFileSync(join(job.d.paths.agentDir, "skills", "late-skill", "SKILL.md"), "---\nname: late-skill\ndescription: d\n---\nx\n");
+		const [t] = loadFolderTasks([task(root, "skills-t", "Do it.\n")]);
+		await job.trainTask(t);
+		// The refresh is observable through validation: an editor proposing that name is rejected.
+		const validateTree = job["validateTree"] as (tree: Record<string, string>) => string[];
+		const errs = validateTree.call(job, {
+			"skills/late-skill/SKILL.md": "---\nname: late-skill\ndescription: d\n---\nx\n",
+			"APPEND_SYSTEM.md": "Use the `late-skill` skill when x.",
+		});
+		assert.ok(errs.some((e) => e.includes("collides with a skill")), `late-skill must be seen as a collision:\n${errs.join("\n")}`);
+	} finally {
+		await limiter.stop();
+	}
+});
+
+test("run slots: whole runs per provider are capped at the configured concurrency, with no hidden second cap", async () => {
+	// config.concurrency[P] = N means: at most N whole runs of provider P at once (engine slots)
+	// AND at most N of their requests in flight (proxy). Before the fix the engine made each run
+	// ALSO wait on a second per-provider semaphore, so a run's requests could never overlap its
+	// own siblings' beyond N while the proxy already enforced that -- a redundant double gate.
+	const root = tmp();
+	const agent = tmp();
+	const work = tmp();
+	const paths2: Paths = { agentDir: agent, state: join(agent, "pi-autotune"), work };
+	writeFileSync(join(agent, "settings.json"), "{}");
+	const limiter = new Limiter((p) => (p === "fake" ? 2 : 1));
+	await limiter.start();
+	// A fake pi that lingers, so overlapping runs are observable; the parent polls the counter.
+	const slow = join(work, "slow-pi.mjs");
+	writeFileSync(
+		slow,
+		`import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+const c = ${JSON.stringify(join(work, "inflight"))};
+const bump = (d) => { const n = (existsSync(c) ? Number(readFileSync(c, "utf8")) : 0) + d; writeFileSync(c, String(n)); };
+bump(1);
+setTimeout(() => { bump(-1); process.exit(0); }, 300);
+spawnSync(process.execPath, ${JSON.stringify([FAKE])}, { stdio: "inherit" });`,
+	);
+	const job = new Job("job-slots", {
+		paths: paths2,
+		config: { ...DEFAULTS, concurrency: { fake: 2 }, workerTimeoutSec: 60, editorTimeoutSec: 60, piCommand: [process.execPath, slow] },
+		worker: "fake/worker",
+		improver: "fake/improver",
+		limiter,
+		routes: [],
+		owned: {},
+		log: () => {},
+		signal: new AbortController().signal,
+	});
+	await job.init();
+	try {
+		const [t] = loadFolderTasks([task(root, "slots", "Do it.\n")]);
+		const counter = join(work, "inflight");
+		let peak = 0;
+		// Poll the counter while the runs are in flight (they overlap for ~300ms each).
+		const poll = setInterval(() => {
+			if (existsSync(counter)) peak = Math.max(peak, Number(readFileSync(counter, "utf8")));
+		}, 5);
+		await Promise.all([1, 2, 3, 4].map((i) => job.execute(t, {}, `slot_${i}`)));
+		clearInterval(poll);
+		for (const i of [1, 2, 3, 4]) assert.ok(existsSync(join(job.dir, "tasks", "slots", "runs", `slot_${i}`, "meta.json")), `slot_${i} completed`);
+		assert.ok(peak <= 2, `never more than the configured 2 runs at once, saw ${peak}`);
+		assert.ok(peak === 2, `the limit is actually used: 2 runs overlapped, saw max ${peak}`);
+	} finally {
+		await limiter.stop();
+	}
+});
+
 test("harnessing-level recursion end to end: discover, store, reuse, revise, retire, ablate", async () => {
 	const root = tmp();
 	const { job, limiter, paths, stages } = await newJob("job-a");

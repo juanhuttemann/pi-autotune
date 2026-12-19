@@ -27,8 +27,10 @@ latest event.
 
 When a session starts, pi-autotune quietly saves how the folder looked: the commit,
 uncommitted changes and untracked files in a git repo, or a copy-on-write copy of a plain
-folder (environment folders such as `.venv` and `node_modules` are skipped). `/learn`
-replays your requests from exactly that state, in a throwaway copy.
+folder (environment folders such as `.venv` and `node_modules` are skipped). The capture
+runs under a short time budget; a folder too big or slow to copy is skipped, and `/learn`
+rebuilds its starting state instead. `/learn` replays your requests from exactly that
+state, in a throwaway copy.
 
 For sessions that started before pi-autotune was installed, the starting state is
 rebuilt: the last commit before the session in a git repo; otherwise, the files that
@@ -106,7 +108,7 @@ A validator rejects:
 
 Your own text in `APPEND_SYSTEM.md` is never touched. Only the block between
 `<!-- pi-autotune:begin -->` and `<!-- pi-autotune:end -->` belongs to this tool. A later
-A later `/learn` replaces that block, so changes don't stack.
+`/learn` replaces that block, so changes don't stack.
 
 ## Safety
 
@@ -126,8 +128,11 @@ A later `/learn` replaces that block, so changes don't stack.
 `/learn` never assumes your model server can take parallel requests: anything that looks
 local gets **1** at a time, and cloud APIs get 4. The start message shows the limits in use;
 change them in the config. The limit is enforced by a small local proxy that every pi
-process it starts goes through. That covers the runs themselves, their subagents, and
-nested pi. Time spent waiting in that queue is reported separately from run time.
+process it starts goes through, and it applies at two levels: at most that many *requests*
+in flight per provider, and at most that many whole *runs* per provider at once (so one long
+run cannot starve its siblings, and the proxy is the only place requests queue). That covers
+the runs themselves, their subagents, and nested pi. Time spent waiting in that queue is
+reported separately from run time.
 
 Your own interactive pi session doesn't go through that proxy. If you keep using the same
 local model while `/learn` runs, the two will share the GPU.
@@ -163,6 +168,10 @@ With `--verify <dir>`:
 | `improver` | asked once | the model that edits the harness |
 | `concurrency` | 1 for local servers, 4 for cloud APIs | max in-flight requests per provider, e.g. `{"vllm": 1, "openrouter": 4}` |
 | `verifyRuns` | 5 | runs per arm for `--verify` |
+
+A `/learn ... --verify` with a populated library is expensive (two improvement passes plus
+2 × `verifyRuns` evaluation runs per held-out task, on the worker model). It asks once
+before spending that; `--yes` skips the question.
 | `workerTimeoutSec` / `editorTimeoutSec` | 900 / 1200 | per run |
 | `alwaysOnMax` | 4000 | cap on always-on characters |
 

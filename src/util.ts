@@ -116,6 +116,9 @@ export function runProc(
 		const max = opts.maxCapture ?? 8 * 1024 * 1024;
 		let stdout = "";
 		let stderr = "";
+		// Once the cap is reached, stop building the in-memory copy at all: a caller that only
+		// wants the events streamed to a file (maxCapture 1) must not accumulate megabytes.
+		let full = false;
 		let timedOut = false;
 		let finished = false;
 		let grace: ReturnType<typeof setTimeout> | undefined;
@@ -153,10 +156,16 @@ export function runProc(
 		opts.signal?.addEventListener("abort", onAbort, { once: true });
 		child.stdout.on("data", (c: Buffer) => {
 			opts.stdoutFile?.(c);
-			if (stdout.length < max) stdout += c.toString();
+			if (!full) {
+				stdout += c.toString();
+				if (stdout.length >= max) full = true;
+			}
 		});
 		child.stderr.on("data", (c: Buffer) => {
-			if (stderr.length < max) stderr += c.toString();
+			if (!full) {
+				stderr += c.toString();
+				if (stderr.length >= max) full = true;
+			}
 		});
 		const done = (code: number | null) => {
 			if (finished) return;

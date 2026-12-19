@@ -76,16 +76,22 @@ async function gitInfo(cwd: string): Promise<{ root: string; head: string } | nu
 	return h.code === 0 ? { root, head: h.stdout.trim() } : null;
 }
 
-/** Capture the starting state of a new session's directory. */
-export async function captureStart(work: string, sessionId: string, cwd: string): Promise<SnapMeta | null> {
+/**
+ * Capture the starting state of a new session's directory. Runs under a time budget: the
+ * capture is best-effort, and a session start must never wait for it indefinitely. On
+ * timeout the half-written snapshot is removed, so loadSnap never sees an incomplete one.
+ */
+export async function captureStart(work: string, sessionId: string, cwd: string, opts: { timeoutMs?: number } = {}): Promise<SnapMeta | null> {
 	if (loadSnap(work, sessionId)) return loadSnap(work, sessionId);
 	if (unsuitable(cwd)) return null;
 	const d = snapDir(work, sessionId);
+	const deadline = Date.now() + (opts.timeoutMs ?? 10_000);
+	const expired = () => Date.now() > deadline;
 	rmrf(d);
 	mkdirp(d);
 	const meta: SnapMeta = { sessionId, cwd, started: new Date().toISOString(), kind: "dir", notes: [] };
 	const g = await gitInfo(cwd);
-	if (g) {
+	if (g && !expired()) {
 		// Commit + uncommitted changes + untracked files: the exact working tree.
 		meta.kind = "git";
 		meta.root = g.root;
@@ -97,6 +103,10 @@ export async function captureStart(work: string, sessionId: string, cwd: string)
 		let bytes = 0;
 		for (const rel of un.stdout.split("\0").filter(Boolean)) {
 			if (HEAVY.test(rel)) continue;
+			if (expired()) {
+				meta.notes.push("snapshot time budget exceeded; untracked files were only partly captured");
+				break;
+			}
 			const abs = join(g.root, rel);
 			if (!existsSync(abs) || !statSync(abs).isFile()) continue;
 			bytes += statSync(abs).size;
@@ -111,13 +121,14 @@ export async function captureStart(work: string, sessionId: string, cwd: string)
 		let files = 0;
 		let complete = true;
 		walk(cwd, (rel, abs) => {
-			bytes += statSync(abs).size;
-			if (++files > MAX_FILES || bytes > MAX_BYTES) return (complete = false);
+			const st = statSync(abs);
+			bytes += st.size;
+			if (++files > MAX_FILES || bytes > MAX_BYTES || expired()) return (complete = false);
 			copyIn(abs, join(d, "files", rel));
 		});
 		if (!complete) {
 			rmrf(d);
-			return null; // too big to copy at every session start; /learn falls back to rebuilding
+			return null; // too big or too slow to copy at every session start; /learn falls back to rebuilding
 		}
 		mkdirp(join(d, "files"));
 	}

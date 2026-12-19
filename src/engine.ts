@@ -10,7 +10,7 @@ import { type PiResult, runPi } from "./pi.ts";
 import type { Limiter } from "./proxy.ts";
 import { checkScripts, skillNames, validate } from "./surface.ts";
 import type { Score, Task } from "./tasks.ts";
-import { readTree, type Tree, treeDiff, treesEqual, writeTree } from "./tree.ts";
+import { readTree, type Tree, treeDiff, treeHash, treesEqual, writeTree } from "./tree.ts";
 import { mkdirp, readJson, rmrf, Semaphore, writeJson, writeText } from "./util.ts";
 
 const PROMPTS = join(dirname(fileURLToPath(import.meta.url)), "..", "prompts");
@@ -108,7 +108,6 @@ export class Job {
 	readonly snap: string;
 	private runSlots = new Map<string, Semaphore>();
 	private forbidden = new Set<string>();
-	private existingSkills = new Set<string>();
 	editorCost = 0;
 	workerCost = 0;
 
@@ -122,14 +121,27 @@ export class Job {
 		this.lib = new Library(join(d.paths.state, "library"));
 	}
 
+	/**
+	 * Skill names that must never collide: what this job's overlay already has, what the user's
+	 * pi has now, and what earlier jobs saw. Re-read at init and after each reference run, so a
+	 * skill created while a job runs is still caught.
+	 */
+	private existingSkills = new Set<string>();
+
+	private async refreshSkills(): Promise<void> {
+		for (const name of skillNames(this.d.owned)) this.existingSkills.add(name);
+		// The live config, not just the job's snapshot: the user can add a skill while a job runs.
+		for (const d of [join(this.d.paths.agentDir, "skills"), join(this.snap, "skills"), join(homedir(), ".agents", "skills")])
+			if (existsSync(d)) for (const n of readdirSync(d)) this.existingSkills.add(n);
+	}
+
 	/** The persistent experience library R (shared by every /learn). */
 	readonly lib: Library;
 
 	async init(): Promise<void> {
 		mkdirp(this.dir);
 		await snapshot(this.d.paths.agentDir, this.snap, this.d.owned);
-		for (const d of [join(this.snap, "skills"), join(homedir(), ".agents", "skills")])
-			if (existsSync(d)) for (const n of readdirSync(d)) this.existingSkills.add(n);
+		await this.refreshSkills();
 		// Names from earlier jobs' training tasks stay forbidden in anything installed.
 		for (const e of this.lib.entries()) for (const n of this.lib.names(e)) this.forbidden.add(n);
 	}
@@ -140,6 +152,9 @@ export class Job {
 	}
 
 	private slot(model: string): Semaphore {
+		// Run-level gating is intentional and separate from the proxy's per-request cap: a run
+		// makes many requests, and one shared request queue (the proxy) would let one long run
+		// starve the others. Both limits come from config.concurrency; see the concurrency docs.
 		const prov = model.split("/")[0];
 		let s = this.runSlots.get(prov);
 		if (!s) {
@@ -391,6 +406,7 @@ export class Job {
 		st("reference", "replaying the task with your pi as it is");
 		const ref = await this.execute(task, H, "ref1"); // shared by every arm: same harness, same task
 		for (const s of ref.system.skills) if (!skillNames(H).includes(s)) this.existingSkills.add(s);
+		await this.refreshSkills(); // a skill created in the user's pi while this job runs is caught too
 		const names = await task.names(ref.touched);
 		for (const n of names) this.forbidden.add(n);
 		if (ref.rc === "timeout" || ref.modelErrors.length || !ref.toolCalls) {
@@ -493,7 +509,7 @@ export class Job {
 				summary.library = true;
 			}
 			lib.writeIndex();
-			this.ledger({ stage: "library", task: task.id, used: used.map((u) => u.entry), revised: summary.revised, retired: summary.retired, added: summary.library });
+			this.ledger({ stage: "library", task: task.id, used: used.map((u) => u.entry), revised: summary.revised, retired: summary.retired, added: summary.library, adoptedHash: treeHash(adopted) });
 		}
 		return summary;
 	}

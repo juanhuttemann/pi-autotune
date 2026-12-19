@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+- `treeDiff` now emits GNU-compatible unified-diff hunk headers (",count" omitted for single
+  lines, `0,0` for empty sides), so diffs fed to models and `git apply` are well-formed.
+- `/learn --verify` and `--runs` without a value are rejected instead of silently skipping
+  the measurement; `--yes` skips the new cost confirmation for `--verify`.
+- The session-start snapshot runs under a time budget and leaves no half-written state,
+  so the first request of a session never stalls on it.
+- Skill-collision checks are refreshed from the live config before every task, so a skill
+  created while a `/learn` runs is still caught.
+- `runProc` stops accumulating captured output once the cap is reached, instead of building
+  the whole stream in memory for callers that only stream it to a file.
+- `looksLocal` also recognises 172.16/12 and IPv6 unique-link-local addresses as local.
+- The per-provider concurrency limit is documented as applying to both whole runs and
+  individual requests; the ledger records a hash of each adopted harness.
+
 ## [0.1.0] - 2026-11-19
 
 First release.

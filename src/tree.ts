@@ -134,7 +134,10 @@ function hunks(a: string[], b: string[], ctx = 3): string[] {
 		const body = ops.slice(start, end);
 		const aLen = body.filter((o) => o.t !== "+").length;
 		const bLen = body.filter((o) => o.t !== "-").length;
-		out.push(`@@ -${aLen ? ai + 1 : ai},${aLen} +${bLen ? bi + 1 : bi},${bLen} @@`);
+		// Unified-diff headers, GNU-compatible: counts start at 1, ",count" is omitted when 1,
+		// and an empty side prints as 0.
+		const side = (start: number, len: number) => (len === 0 ? "0,0" : len === 1 ? `${start + 1}` : `${start + 1},${len}`);
+		out.push(`@@ -${side(ai, aLen)} +${side(bi, bLen)} @@`);
 		for (const o of body) out.push(o.t + o.s);
 		k = end;
 		start = end;

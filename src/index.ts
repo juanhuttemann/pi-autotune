@@ -24,7 +24,6 @@ export default function (pi: ExtensionAPI) {
 	let ui: ExtensionContext | undefined; // the newest context; old ones go stale on session switch
 	let running: { job: string; abort: AbortController } | undefined;
 	let snapping: Promise<unknown> | undefined;
-	const log: string[] = [];
 	const prog: Progress = { task: "", taskNo: 0, tasks: 0, steps: [], stage: "", detail: "", started: 0, stageStarted: 0, state: "running" };
 	let ticker: ReturnType<typeof setInterval> | undefined;
 
@@ -37,12 +36,15 @@ export default function (pi: ExtensionAPI) {
 		const fresh = !sm.getEntries().some((e) => e.type === "message");
 		const id = sm.getSessionId();
 		if (fresh && id && sm.getSessionFile()) {
-			snapping = captureStart(paths(getAgentDir()).work, id, ctx.cwd).catch(() => undefined);
+			// A budget so the first request never waits longer than ~5s for a snapshot that may
+			// never finish (huge folders, slow disks); /learn falls back to rebuilding the start.
+			snapping = captureStart(paths(getAgentDir()).work, id, ctx.cwd, { timeoutMs: 5_000 }).catch(() => undefined);
 		}
 	});
 	pi.on("before_agent_start", async () => {
-		// The first request must not change files before the starting state is saved.
-		if (snapping) await Promise.race([snapping, new Promise((r) => setTimeout(r, 30_000))]);
+		// The first request must not change files before the starting state is saved, but only
+		// briefly: the capture runs under the same budget and gives up past it.
+		if (snapping) await Promise.race([snapping, new Promise((r) => setTimeout(r, 6_000))]);
 		snapping = undefined;
 	});
 
@@ -111,7 +113,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("learn", {
 		description: "Learn from this session in the background and propose a better pi harness (asks before applying)",
 		getArgumentCompletions: (prefix) => {
-			const items = ["undo", "stop", "model", "help", "--verify"].filter((x) => x.startsWith(prefix));
+			const items = ["undo", "stop", "model", "help", "--verify", "--yes"].filter((x) => x.startsWith(prefix));
 			return items.length ? items.map((v) => ({ value: v, label: v })) : null;
 		},
 		handler: async (raw, ctx) => {
@@ -228,8 +230,19 @@ export default function (pi: ExtensionAPI) {
 			const workerRuns = tasks.length * 4 + verifyTasks.length * (runs * 2 + (libEntries ? 7 + runs * 2 : 0));
 			const jobId = `job-${stamp()}`;
 			const abort = new AbortController();
+			// A held-out check with a populated library is expensive (two improvement passes plus
+			// 2 × runs per task, on the worker model). Say so, once, before spending.
+			if (verifyTasks.length && !args.yes) {
+				const ok = await ctx.ui.confirm(
+					"Run the held-out check?",
+					[
+						`Up to ${workerRuns} runs of ${worker} (${tasks.length * 4} to learn, ${workerRuns - tasks.length * 4} to verify${libEntries ? `, including the library ablation` : ""}).`,
+						"That is real model time on your worker. /learn ... --yes skips this question.",
+					].join("\n"),
+				);
+				if (!ok) return;
+			}
 			running = { job: jobId, abort };
-			log.length = 0;
 			ctx.ui.notify(
 				[
 					verifyTasks.length
@@ -274,10 +287,7 @@ export default function (pi: ExtensionAPI) {
 			routes: o.routes,
 			owned,
 			signal: o.abort.signal,
-			log: (line) => {
-				log.push(`  ${line}`);
-				show();
-			},
+			log: () => show(), // progress lines reach the widget; every run and edit also lands in the ledger
 			stage: (s, detail) => {
 				if (s !== prog.stage) prog.stageStarted = Date.now();
 				prog.stage = s;
