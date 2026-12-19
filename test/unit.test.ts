@@ -488,6 +488,23 @@ dropped -> nothing from existing overlay -> context/harness/ was empty.`;
 	assert.equal(checkConsolidateNotes("no decisions here", ["t3-discount"]).length, 1);
 });
 
+test("consolidator evidence gate: mentions of dropped/unsupported material do not reject supported components", () => {
+	// Real notes from job11 that triggered false rejections and a silent fallback.
+	const real = `kept -> APPEND_SYSTEM temp-dir/cleanup rule -> t1/ lesson 1 (reference/ref1.deliverable.diff shipped \`sample.txt\`; with the rule every run built fixtures in \`mktemp -d\` and ended with only the deliverable)
+kept -> APPEND_SYSTEM per-clause end-to-end verification rule -> t1/ lesson 2 (ref1 ran only a happy-path case; inv1/adopted/dom1 crafted tie inputs and checked empty/missing/no-arg paths explicitly)
+generalized -> APPEND_SYSTEM exit-status rule -> t1/ lesson 3 (dom1's \`set -e\` aborted at a deliberate exit-2 check; ref1's run ended 1 from a deliberate missing-arg check); reworded task-agnostically ("a command exits non-zero on purpose", not test-specific) and narrowed to the unpiped \`cmd; echo exit=$?\` form that t1 History and t2/ lesson 3 show is the only variant that held
+dropped -> APPEND_SYSTEM pipe/\`PIPESTATUS\`/pipefail caveat sentence -> t2/ lesson 1 + t2 Unsupported (adopted ran \`npm test 2>&1 | tail -30; echo exit=$?\` and printed \`exit=0\` with the caveat present; no rollout contrast shows the sentence alone works)
+kept -> skills/fix-failing-tests/SKILL.md run-suite-first, localize from actual-vs-expected diff, re-run unpiped procedure -> t2/ lesson 2 (inv1 and ref1 edited from code reading alone and never ran the failing suite first; dom1 and adopted, with the rule, pinpointed the defect from the assertion diff before a one-line edit)
+kept -> APPEND_SYSTEM skill trigger line -> t2/ domain trigger (skill exists for the "make the failing suite pass" request shape; no skill files added since t1/ Unsupported and t2/ Unsupported list every untested sub-clause)`;
+	assert.deepEqual(checkConsolidateNotes(real, ["t1", "t2"]), []);
+	const negated = "merged -> APPEND_SYSTEM exit-code rule -> t1/ lesson 3 — mandates unpiped capture instead of the unsupported caveat-only wording";
+	assert.deepEqual(checkConsolidateNotes(negated, ["t1"]), []);
+	const componentHedge = "kept -> skill X (plausible but untested) -> t3-discount lesson 1";
+	assert.match(checkConsolidateNotes(componentHedge, ["t3-discount"]).join(), /described as "plausible"/);
+	const evidenceHedge = "kept -> APPEND_SYSTEM rule -> t1/ lesson 1, proposed but unverified";
+	assert.match(checkConsolidateNotes(evidenceHedge, ["t1"]).join(), /described as "unverified"/);
+});
+
 test("model picker: the user's own models first, typed search for the rest", () => {
 	const agent = tmp();
 	writeFileSync(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "gateway", defaultModel: "acme/fast-model-1017" }));

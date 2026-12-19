@@ -56,3 +56,49 @@ verbose in the transcript but harmless (analyzer collapses them to the last stag
    the job is done without an agent settle. Now documented in the loop quirks below.
 3. Slower than needed: job8/job9 each sat idle 30 minutes after failing setup because the
    driver only exited on report. Error-notify exit removes that wait next round.
+
+## Round 2 — 2026-12-19
+
+Task: new `review/tasks/t2` — small Node fixture repo (`src/ledger.js`) with one failing
+test (tie-break comparator reversed); task asks to fix the bug without changing tests.
+Job: `job11` (`job-2026-12-19T03-53-39`), ~3m50s (two consolidator attempts).
+Library reuse path exercised: t2 reused and revised `t1`; both entries active after run.
+
+### Findings
+
+1. **Consolidator evidence gate rejected legitimate notes as "unsupported"**.
+   `checkConsolidateNotes` ran the `HEDGE` regex over the entire decision line. The
+   consolidator wrote correct decisions mentioning dropped material in the evidence
+   ("mandates unpiped capture *instead of the unsupported caveat-only wording*",
+   "t1/ Unsupported and t2/ Unsupported list every untested sub-clause"), and the gate
+   rejected both attempts. Result: `fellBack: true` — the old owned harness silently
+   replaced the proposed updated one, and the report said "no change is supported".
+   Fixed in `src/engine.ts`: hedge checks the component segment strictly; in evidence,
+   ignore negated mentions ("instead of …"), library `Unsupported` section citations,
+   and descriptions of explicitly-dropped sub-clauses. Regression tests include the real
+   job11 notes and still reject genuinely hedged kept components.
+2. **Fallback reason vanished from notes**. `editor` prefixed `FALLBACK (validator: …)`
+   onto the raw reply, then `notesOf()` re-extracted the `<notes>` block, erasing the
+   marker. Users couldn't tell a validation fallback from a real "no change" result.
+   Fixed by extracting notes before prefixing; regression test asserts the marker and
+   the model notes both survive.
+3. Driver exited promptly after the report (fixed in commit `5c41e13`); no lingering
+   driver/child processes. Confirmed progress/report/diff accurate except the fallback
+   reporting bugs above. t2 workspace diffs all clean one-line fix.
+4. Observed one flaky `run slots` assertion (peak 3 despite limit 2) then green on
+   rerun; watch it next round before assuming a product bug.
+
+### Retro
+
+1. Surprised: a correct consolidation was discarded because a validator regex matched
+   the word "unsupported" used in *contrast* ("instead of…") and library-section names.
+2. Predicted wrong: skill said check the report's evidence, but didn't warn that
+   `fellBack: true` can masquerade as `_None._`; need to inspect ledger/result for
+   fallback whenever per-task harness changed but proposal is empty.
+3. Slower than needed: two consolidator retries wrote 2.7MB of child events; with the
+   false-positive fix the next run should consolidate in one attempt.
+
+### Next
+
+Run a third task shape (e.g. refactor or multi-file script with ties/edge cases) to
+verify the fixed gate accepts the updated consolidation and applies it.

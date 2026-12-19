@@ -360,7 +360,9 @@ export class Job {
 			if (errs.length) {
 				this.d.log(`editor ${label}: rejected twice; keeping its starting harness`);
 				tree = start;
-				notes = `FALLBACK (validator: ${errs.join("; ")})\n\n${notes}`;
+				// Extract the model's notes before prefixing: wrapping the raw reply and then
+				// calling notesOf() would re-extract only the <notes> block and erase this marker.
+				notes = `FALLBACK (validator: ${errs.join("; ")})\n\n${notesOf(notes)}`;
 				fellBack = true;
 			}
 			const res: EditResult = { tree, notes: notesOf(notes), cost, validator: attempts, fellBack };
@@ -634,6 +636,35 @@ const VERBS = new Set(["kept", "merged", "generalized", "dropped"]);
 const HEDGE = /\b(plausible|untested|unsupported|unverified|speculative|without (?:a |any )?(?:rollout )?contrast|no (?:rollout )?contrast|not (?:yet )?(?:tested|exercised|observed))\b/i;
 
 /**
+ * A hedge counts against a kept line only when it describes the component. Evidence may
+ * legitimately mention what was *not* installed (e.g. "replaced the unsupported caveat",
+ * "t2/ Unsupported lists every untested sub-clause"), and rejecting those citations caused
+ * correct consolidations to fall back to the old harness.
+ */
+function keptHedge(line: string): string | null {
+	const parts = line.split(/\s*->\s*/);
+	// The component is between the first and second arrows; if the line is malformed the
+	// whole line is a component and gets the strict check.
+	const component = parts.length >= 3 ? parts[1] : line;
+	const onComponent = HEDGE.exec(component);
+	if (onComponent) return onComponent[0];
+	const evidence = parts.slice(2).join(" -> ");
+	// Strip library-section citations and descriptions of sub-parts explicitly listed as
+	// unsupported: those words are about dropped material, not about this component.
+	const cleaned = evidence
+		.replace(/\bt[\w.-]*\/\s*Unsupported\b/gi, "")
+		.replace(/\b(?:plausible|untested|unsupported|unverified|speculative)\s+(?:sub-?clauses?|clauses?|parts?|fragments?|guardrails?|components?)\b/gi, "");
+	for (const clause of cleaned.split(/[;,]/)) {
+		const m = HEDGE.exec(clause);
+		if (!m) continue;
+		const before = clause.slice(0, m.index);
+		if (/\b(?:instead of|rather than|no longer|without|never|not)\b[^.;]*$/i.test(before)) continue;
+		return m[0];
+	}
+	return null;
+}
+
+/**
  * Evidence gate for the consolidator: every component that survives must cite the library
  * entry whose rollout contrast supports it, and must not be hedged as unsupported.
  */
@@ -651,8 +682,8 @@ export function checkConsolidateNotes(notes: string, entries: string[]): string[
 		if (verb === "dropped") continue;
 		if (!entries.some((e) => l.includes(e)))
 			errs.push(`notes: "${l.slice(0, 120)}" cites no library entry (${entries.join(", ")}); drop the component or cite the entry whose rollout contrast supports it`);
-		const h = HEDGE.exec(l);
-		if (h) errs.push(`notes: "${l.slice(0, 120)}" keeps a component described as "${h[0]}"; unsupported components must be dropped`);
+		const h = keptHedge(l);
+		if (h) errs.push(`notes: "${l.slice(0, 120)}" keeps a component described as "${h}"; unsupported components must be dropped`);
 	}
 	return errs;
 }

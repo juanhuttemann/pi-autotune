@@ -88,6 +88,27 @@ test("skills created while a job runs are still rejected (collision list refresh
 	}
 });
 
+test("editor fallback keeps the validator reason and the model's notes", async () => {
+	const { job, limiter } = await newJob("job-fallback");
+	try {
+		const r = await job.editor(
+			"consolidate",
+			"fake",
+			"FALLBACK editor",
+			async (ctx) => { mkdirSync(join(ctx, "harness"), { recursive: true }); },
+			{ "APPEND_SYSTEM.md": "starting rule" },
+			[],
+			() => ["forced rejection"],
+		);
+		assert.equal(r.fellBack, true);
+		assert.equal(r.tree["APPEND_SYSTEM.md"], "starting rule");
+		assert.match(r.notes, /^FALLBACK \(validator: forced rejection\)/);
+		assert.match(r.notes, /kept -> candidate rule -> fake evidence/, "the model's notes survive the marker");
+	} finally {
+		await limiter.stop();
+	}
+});
+
 test("run slots: whole runs per provider are capped at the configured concurrency, with no hidden second cap", async () => {
 	// config.concurrency[P] = N means: at most N whole runs of provider P at once (engine slots)
 	// AND at most N of their requests in flight (proxy). Before the fix the engine made each run

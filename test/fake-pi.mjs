@@ -59,6 +59,9 @@ if (prompt.includes("INVARIANT editor")) {
 		}
 	write(join(cwd, "EXPERIENCE.md"), "## Domain\nscript-delivery\n\n## Situation\nA script must be delivered and checked.\n\n## Lessons\n1. **Run it before claiming done.** *Evidence*: ref1 vs probe. Confidence: high.\n\n## Components\nskills/verify-run\n\n## Unsupported\nnone\n");
 	say("written");
+} else if (prompt.includes("FALLBACK editor")) {
+	write(join(ctx, "harness", "APPEND_SYSTEM.md"), "Fallback candidate rule.");
+	say("<notes>\nkept -> candidate rule -> fake evidence\n</notes>");
 } else if (prompt.includes("CONSOLIDATOR")) {
 	const e = libEntries()[0];
 	cpSync(join(ctx, "library", e, "harness"), join(ctx, "harness"), { recursive: true });
