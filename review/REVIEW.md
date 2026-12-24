@@ -699,3 +699,49 @@ Adjustment for the next iteration: the skill should be SHORTER and framed as a
 DEFAULT PROCEDURE (do X), not a list of anti-patterns to avoid (which invites
 meta-cognition). Or move the guidance into APPEND_SYSTEM.md as a terse rule
 rather than a skill the model must contemplate. Test that next.
+
+### Round 9 addendum 9 — A/B v3 with the REAL stub: both arms time out; skill still no help
+
+Found and fixed a task-fixture bug: b27's workspace had been shipping the FULL
+reference solver (94 lines of working backtracking) instead of a stub, because
+I copied /tmp/b27_ref.py over the stub while validating and never restored it.
+The model was therefore "solving" by improving on a correct solution. Replaced
+with a real stub (NotImplementedError); re-validated (reference 4/4, stub 1/4).
+
+A/B v3 (real stub, backstop active, terse skill in treatment arm, n=1):
+
+| arm | grade | rc | secs | tool calls | tool errors | skill reads |
+|---|---|---|---|---|---|---|
+| baseline | 4/4 | timeout | 900s | 18 | 4 | 0 |
+| efficiency | 4/4 | timeout | 900s | 52 | 8 | 1 |
+
+Both arms reach 4/4 but BOTH hit the 900s worker timeout. The baseline wrote a
+correct solver in ~4 calls then spent the rest building a randomized
+differential test against brute force (the over-engineering signature again,
+now WITHOUT the skill). The efficiency arm read the skill (skillReads: 1) but
+still took 52 calls and timed out.
+
+Conclusions (n=1, but consistent with addendum 8):
+1. The task is now genuinely hard from a stub — but the failure mode is
+   OVER-ENGINEERING + self-validation loops, not correctness. The model
+   reaches a correct answer fast, then burns the budget proving it to itself.
+2. The skill (terse or anti-pattern-list) does NOT reduce this. With the terse
+   framing it at least gets read (skillReads 1 vs 0) and still doesn't help.
+3. The bash-cap backstop caps individual calls but does NOT stop the model
+   from issuing MANY medium calls (18-52). The spiral moved from "few huge
+   calls" to "many medium calls" — the backstop fixed the symptom it targeted
+   but the underlying behaviour (excessive self-validation) persists.
+
+The real lever is NOT a skill text — it's that the worker has no notion of
+"good enough, ship it". Candidate next harness edit: an APPEND_SYSTEM rule
+("when you have a correct solution that passes the given input and 2-3 hand
+cases, STOP and report; do not build additional verification harnesses") OR
+lower the worker timeout so over-engineering is naturally punished OR make the
+grader reward EARLY correct completion (it already does — grade is on the
+deliverable, which was correct in both arms; the timeout only costs time, not
+accuracy).
+
+Honest read: on the ACCURACY axis this task is saturated (both arms 4/4). On
+the EFFICIENCY axis it has headroom, but neither the skill nor the backstop
+captures it at n=1. More runs or a different intervention shape is needed
+before claiming any harness edit works here.
