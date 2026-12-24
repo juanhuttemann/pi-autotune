@@ -659,3 +659,43 @@ ids), and `--keep` on bench.ts for inspecting job records.
 Pre-existing flaky test noted: engine.test.ts "run slots" concurrency assertion
 is timing-based and fails intermittently under parallel load (passes in
 isolation, failed on stashed baseline too) — not caused by these changes.
+
+### Round 9 addendum 8 — A/B v2 result: backstop works, skill-as-written does NOT (negative result)
+
+With the bash-cap backstop active in BOTH arms and the sharpened skill in the
+treatment arm (b27, n=1 each):
+
+| arm | grade | secs | tool calls | tool errors | >60s bash calls | thinking chars |
+|---|---|---|---|---|---|---|
+| baseline (backstop only) | 4/4 | 371.8s (rc 0) | 66 | 9 | 0 | 28,125 |
+| efficiency (backstop + skill) | 4/4 | 900s (timeout) | 68 | 12 | 0 | 114,679 |
+
+Findings, honestly:
+1. **The backstop WORKS.** Baseline went from timing out at 900s (34x300s +
+   6x600s self-imposed test calls) to completing cleanly in 371.8s with ZERO
+   >60s bash calls. The spiral is dead at the harness level.
+2. **The skill-as-written did NOT help — it correlates with SLOWER.** The
+   treatment arm hit the 900s timeout, generated 4x the thinking (114k vs 28k
+   chars), and had MORE tool errors (12 vs 9). Total TOOL time was only 2s of
+   900s in the treatment arm — the budget went to INFERENCE (thinking/generating),
+   not tools.
+3. **skillReads = 0 in BOTH arms**: the skill was in context (system skills
+   lists it) but the model never explicitly read SKILL.md. So the skill's
+   *presence in context* is what correlated with slowness, not its *content
+   being applied*.
+
+Confounds: n=1 per arm — run-to-run variance cannot be excluded. But the
+direction (skill in context -> 4x thinking -> timeout) is a real signal worth
+acting on, not dismissing.
+
+Hypotheses for the skill's negative effect:
+- H1: skill text in context increases deliberation latency (the model "thinks
+  harder" about a rule it was handed), slowing every step.
+- H2: the skill's anti-pattern list is so specific ("timeout spiral") that the
+  model now deliberates about whether IT is doing the spiral, adding meta-cognition.
+- H3: pure variance.
+
+Adjustment for the next iteration: the skill should be SHORTER and framed as a
+DEFAULT PROCEDURE (do X), not a list of anti-patterns to avoid (which invites
+meta-cognition). Or move the guidance into APPEND_SYSTEM.md as a terse rule
+rather than a skill the model must contemplate. Test that next.
