@@ -6,7 +6,8 @@ import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { applyOverlay, BEGIN, END, routeModels, stripOwned } from "../src/agentdir.ts";
+import { applyOverlay, BEGIN, END, installBashCap, routeModels, stripOwned } from "../src/agentdir.ts";
+import { BASH_CAP_EXTENSION, capBashTimeout, BASH_TIMEOUT_CAP_SECONDS } from "../src/bashcap.ts";
 import { parseArgs } from "../src/args.ts";
 import { renderProgress } from "../src/widget.ts";
 import { rankModels, renderPicker } from "../src/picker.ts";
@@ -647,4 +648,30 @@ test("searchable model picker: yours first, every word anywhere, exact and close
 	assert.equal(lines[3], "→ gw/acme/fast-model-1017");
 	for (const l of lines) assert.ok(visibleWidth(l) <= 80);
 	assert.match(renderPicker("Pick", { query: "zz", selected: 0 }, [], 6, new Set(), 80).join("\n"), /no model matches/);
+});
+
+test("bashcap: caps embedded long timeouts, leaves strings and short timeouts alone", () => {
+	const cap = BASH_TIMEOUT_CAP_SECONDS;
+	// the exact spiral patterns from the b27 baseline run
+	assert.equal(capBashTimeout("cd /x && timeout 300 python3 test.py; echo exit=$?", undefined).command, `cd /x && timeout ${cap} python3 test.py; echo exit=$?`);
+	assert.equal(capBashTimeout("timeout 600 python3 test.py", undefined).command, `timeout ${cap} python3 test.py`);
+	assert.equal(capBashTimeout("a && timeout 200 b || timeout 500 c", undefined).command, `a && timeout ${cap} b || timeout ${cap} c`);
+	// untouched: no timeout, short timeout, timeout inside a string literal
+	assert.equal(capBashTimeout("npm test 2>&1 | tail -5", undefined).command, "npm test 2>&1 | tail -5");
+	assert.equal(capBashTimeout("timeout 30 python3 x.py", undefined).command, "timeout 30 python3 x.py");
+	assert.equal(capBashTimeout('echo "timeout 999 in a string"', undefined).command, 'echo "timeout 999 in a string"');
+	// explicit tool timeout arg is capped too
+	assert.equal(capBashTimeout("python3 x.py", 900).timeout, cap);
+	assert.equal(capBashTimeout("python3 x.py", 60).timeout, 60);
+});
+
+test("bashcap: installBashCap drops the extension into a worker agent dir", () => {
+	const dir = tmp();
+	installBashCap(dir);
+	const p = join(dir, "extensions", "bash-cap.ts");
+	assert.ok(existsSync(p), "extension file written");
+	assert.equal(readFileSync(p, "utf8"), BASH_CAP_EXTENSION);
+	// idempotent
+	installBashCap(dir);
+	assert.equal(readFileSync(p, "utf8"), BASH_CAP_EXTENSION);
 });

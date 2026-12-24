@@ -1,6 +1,7 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, cpSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, cpSync, unlinkSync, mkdirSync } from "node:fs";
 import { join, relative, resolve as resolvePath, sep } from "node:path";
 import type { Limiter } from "./proxy.ts";
+import { BASH_CAP_EXTENSION } from "./bashcap.ts";
 import { type Tree, writeTree } from "./tree.ts";
 import { mkdirp, rmrf, runProc, sha256, writeJson } from "./util.ts";
 
@@ -103,6 +104,17 @@ export function routeModels(dir: string, runId: string, limiter: Limiter, extra:
 	writeFileSync(p, JSON.stringify(cfg, null, 1));
 }
 
+/**
+ * Drop the bash-timeout-cap extension into a worker agent dir so the harness
+ * backstops the over-engineering spiral (a 300-600s self-imposed test eating the
+ * whole run budget). Idempotent: overwrites any previous copy.
+ */
+export function installBashCap(dst: string): void {
+	const dir = join(dst, "extensions");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "bash-cap.ts"), BASH_CAP_EXTENSION);
+}
+
 /** The user's real pi + one overlay, for one worker run. */
 export async function makeProbeAgent(
 	snap: string,
@@ -128,6 +140,7 @@ export async function makeProbeAgent(
 	if (existsSync(join(realDir, "auth.json"))) symlinkSync(join(realDir, "auth.json"), join(dst, "auth.json"));
 	absolutizeLocalPaths(dst, realDir);
 	applyOverlay(dst, overlay);
+	installBashCap(dst);
 	route(dst);
 }
 
