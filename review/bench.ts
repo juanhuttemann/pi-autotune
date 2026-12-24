@@ -16,8 +16,12 @@ import { readJson, rmrf } from "../src/util.ts";
 const argv = process.argv.slice(2);
 const opt = (name: string, dflt: string | null = null) => {
 	const i = argv.indexOf(name);
-	return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
+	// a following value only when it is not another flag; a bare flag means "yes" (null sentinel)
+	if (i >= 0) return argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[i + 1] : dflt ?? null;
+	return dflt;
 };
+/** A flag that takes no value: present means true. */
+const flag = (name: string) => argv.includes(name);
 const benchDir = argv[0] && !argv[0].startsWith("--") ? argv[0] : "review/bench";
 const runs = Math.max(1, Number(opt("--runs", "3")));
 const overlayArgs: Record<string, Record<string, string>> = {};
@@ -124,9 +128,10 @@ try {
 			}
 		}
 	}
+	if (flag("--keep")) console.log(`job records kept at ${join(root, "work", "bench")}`);
 } finally {
 	await limiter.stop();
-	rmrf(root);
+	if (!flag("--keep")) rmrf(root);
 }
 
 const pct = (n: number) => `${Math.round(n * 1000) / 10}%`;
