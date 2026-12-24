@@ -583,3 +583,41 @@ The premise-discovery task class is retained in the bench as a hard-but-fair
 task (a weaker model or a colder start would still struggle); it is no longer
 the designated struggle signal. The designated struggle signal for future
 rounds is whatever new shape shows genuine headroom under a FAIR check.
+
+### Round 9 addendum 6 — b27-constraint-solve (horizon-heavy, sound+complete)
+
+New task shape: write a CORRECT constraint solver (sound AND complete) over a
+puzzle format; the grader runs it against hidden satisfiable and unsatisfiable
+puzzles and checks both assignment validity and unsat proofs. This is the
+first task that punishes a merely-plausible solution: greedy first-fit fails
+the before-rule, an always-unsat stub fails the sat puzzles, and an
+incomplete solver (missing max_per_day) fails the unsat proofs.
+
+Validated: reference (exhaustive backtracking) 4/4; three broken variants
+(greedy, always-unsat, incomplete) all rejected (1-3/4).
+
+Calibration (baseline, pinned model): **4/4 (100%) but 900s (hit the worker
+timeout) and 52 tool calls with 5 tool errors.** The model wrote an
+AC-3-style constraint-propagation solver, then spent the bulk of the run
+differential-testing it against a brute-force reference it wrote itself
+(fuzzing random puzzles, finding MISMATCHes, fixing them). It eventually
+produced a correct solver — but only after ~15 minutes of self-correction,
+and it ran out of wall-clock before a clean finish (rc: timeout, though the
+deliverable was already correct when graded).
+
+This is the first task with REAL headroom on the efficiency axis: 900s and
+52 calls vs the reference's ~30 lines. The struggle is not correctness (it
+got there) but EFFICIENCY — the model over-engineered (full AC propagation
+where backtracking suffices) and burned the run on self-validation loops.
+
+Signals for the harness:
+- tool errors: 5 (mostly its own fuzz-mismatch prints, which the grader
+  counts as tool errors because they exit non-zero — a check artifact worth
+  noting).
+- The model did NOT read any skill (0 skill reads) and had no guidance to
+  "prefer the simplest complete algorithm; validate with a small hand-check,
+  not a fuzz harness".
+
+This task is now the designated struggle signal for the EFFICIENCY axis.
+Next: A/B baseline vs a candidate that encodes "simplest sufficient
+algorithm + cheap validation" guidance, measured on b27 time/calls.
