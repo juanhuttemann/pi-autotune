@@ -1,10 +1,10 @@
-import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir, getDocsPath, getExamplesPath } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import { configHash } from "./agentdir.ts";
 import { type Args, parseArgs, USAGE } from "./args.ts";
-import { type Config, loadConfig, loadInstalled, paths, saveConfig } from "./config.ts";
+import { type Config, loadConfig, paths, saveConfig } from "./config.ts";
 import { Job, STAGES, type TaskSummary } from "./engine.ts";
-import { install, undo } from "./install.ts";
+import { activeOverlay, install, undo } from "./install.ts";
 import { familiarModels, normalizeModelId, resolveModelId, searchModels } from "./pick.ts";
 import { type PickerState, rankModels, renderPicker } from "./picker.ts";
 import { CHILD_ENV } from "./pi.ts";
@@ -249,11 +249,12 @@ export default function (pi: ExtensionAPI) {
 			const workerModel = config.worker ?? worker;
 			const improver = config.improver;
 			const runs = args.runs ?? config.verifyRuns;
-			// Learning: per task 1 replay + up to 2 candidates + 1 check. Verifying: current vs proposed
+			// Learning: per task 1 replay + up to 3 candidates + 1 check. Verifying: current vs proposed
 			// (2 × runs per task), plus, once the library has entries, the library test (two
-			// improvement passes of up to 6 runs, sharing one replay, then 2 × runs).
+			// improvement passes of up to 4 runs plus one shared replay, then 2 × runs).
 			const libEntries = new Library(join(p.state, "library")).entries().length;
-			const workerRuns = tasks.length * 4 + verifyTasks.length * (runs * 2 + (libEntries ? 7 + runs * 2 : 0));
+			const learnRuns = tasks.length * 5;
+			const workerRuns = learnRuns + verifyTasks.length * (runs * 2 + (libEntries ? 9 + runs * 2 : 0));
 			const jobId = `job-${stamp()}`;
 			const abort = new AbortController();
 			// A held-out check with a populated library is expensive (two improvement passes plus
@@ -262,7 +263,7 @@ export default function (pi: ExtensionAPI) {
 				const ok = await ctx.ui.confirm(
 					"Run the held-out check?",
 					[
-						`Up to ${workerRuns} runs of ${workerModel} (${tasks.length * 4} to learn, ${workerRuns - tasks.length * 4} to verify${libEntries ? `, including the library ablation` : ""}).`,
+						`Up to ${workerRuns} runs of ${workerModel} (${learnRuns} to learn, ${workerRuns - learnRuns} to verify${libEntries ? `, including the library ablation` : ""}).`,
 						"That is real model time on your worker. /learn ... --yes skips this question.",
 					].join("\n"),
 				);
@@ -272,8 +273,8 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify(
 				[
 					verifyTasks.length
-						? `Learning in the background: up to ${workerRuns} runs of ${workerModel} (${tasks.length * 4} to learn, ${workerRuns - tasks.length * 4} to verify), studied by ${improver}.`
-						: `Learning in the background: up to ${workerRuns} runs of ${workerModel} (1 replay of your task, up to 2 candidate fixes, 1 check of the merged fix)${tasks.length > 1 ? ` per task × ${tasks.length}` : ""}, studied by ${improver}.`,
+						? `Learning in the background: up to ${workerRuns} runs of ${workerModel} (${learnRuns} to learn, ${workerRuns - learnRuns} to verify), studied by ${improver}.`
+						: `Learning in the background: up to ${workerRuns} runs of ${workerModel} (1 replay of your task, up to 3 candidate fixes, 1 check of the merged fix)${tasks.length > 1 ? ` per task × ${tasks.length}` : ""}, studied by ${improver}.`,
 					`Requests at once: ${Object.entries(config.concurrency).map(([k, v]) => `${k} ${v}`).join(", ")} (change in ${join(p.state, "config.json")}).`,
 					"Keep working. Nothing in your pi changes until you say yes at the end.",
 					'To cancel: "/learn stop"',
@@ -303,7 +304,7 @@ export default function (pi: ExtensionAPI) {
 		abort: AbortController;
 	}): Promise<void> {
 		const limiter = new Limiter((prov) => o.config.concurrency[prov] ?? 1);
-		const owned: Tree = loadInstalled(o.p)?.overlay ?? {};
+		const owned: Tree = activeOverlay(o.p);
 		let verifying = false;
 		const job = new Job(o.jobId, {
 			paths: o.p,
@@ -313,6 +314,7 @@ export default function (pi: ExtensionAPI) {
 			limiter,
 			routes: o.routes,
 			owned,
+			piReference: { docs: getDocsPath(), examples: getExamplesPath() },
 			signal: o.abort.signal,
 			log: () => show(), // progress lines reach the widget; every run and edit also lands in the ledger
 			stage: (s, detail) => {

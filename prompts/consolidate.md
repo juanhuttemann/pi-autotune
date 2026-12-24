@@ -21,6 +21,8 @@ has to outweigh its cost on every request.
 - Put situation-specific procedures in skills with precise triggers, so they cost nothing
   when they do not apply. Rewrite skills from their supported lessons into the shortest
   general procedure; do not leave task-specific examples or a copy of one task's details.
+- Keep an extension only if its entry shows it firing in a rollout and helping there. Copy its
+  code and its `.check.json` together and change as little as possible: both are run again.
 - Remove anything specific to one task's workspace (files, functions, values). The
   validator rejects those names.
 - Rewrite skill scripts so they are general tools. Keep only scripts that a lesson depends on.

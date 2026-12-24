@@ -30,7 +30,7 @@ const improver = opt("--improver", null);
 // as defaultProvider/defaultModel; we also write an autotune config so worker
 // and improver are pinned explicitly for unattended runs.
 const CALIBRATED_MODEL = "inference-loan/arc-inference/qwen4-35b-a3b-unlocked";
-const answer = opt("--answer", "yes"); // what to answer the final Apply prompt with
+const answer = opt("--answer", "no"); // the final Apply prompt; "yes" installs into the live pi
 const verifyDir = opt("--verify", null);
 const runs = opt("--runs", null);
 const yes = argv.includes("--yes");

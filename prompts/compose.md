@@ -21,6 +21,11 @@ one candidate wholesale, or KEEP_BASE. Every decision must cite a concrete obser
 in the rollouts, not a presumed gain. An edit from a rollout that produced no
 deliverable is unsafe unless the evidence is overwhelming.
 
+An extension is kept or dropped on whether it FIRED in its rollout: a call to its tool, a
+blocked or corrected call, a changed result, the agent sent back. If nothing in the rollout
+shows it acting, drop it. A `[HARNESS ERROR]` line means it crashed: fix it or drop it. If you
+keep an extension, keep its `.check.json` with it, and update the check when you change the code.
+
 Notes format, one line per decision:
 `kept|revised|dropped -> <edit> -> <rollout moment>`
 When a kept or revised edit came from a library entry (the candidate's notes say

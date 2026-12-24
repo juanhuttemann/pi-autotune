@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { applyOverlay, stripOwned } from "./agentdir.ts";
+import { applyOverlay, liveBlock, stripOwned } from "./agentdir.ts";
 import { type Installed, loadInstalled, type Paths } from "./config.ts";
 import type { Tree } from "./tree.ts";
 import { mkdirp, readJson, rmrf, stamp, writeJson } from "./util.ts";
@@ -18,9 +18,27 @@ function touchedPaths(...trees: Tree[]): string[] {
 	return [...s].sort();
 }
 
+/**
+ * The overlay that is really active: what was installed, with the marked APPEND_SYSTEM.md block
+ * as it stands now. A block pasted in or edited by hand counts. Otherwise the reference runs
+ * would silently leave out a rule the user's pi is following, and undo could not restore it.
+ */
+export function activeOverlay(p: Paths): Tree {
+	const { "APPEND_SYSTEM.md": recorded, ...rest } = loadInstalled(p)?.overlay ?? {};
+	const live = liveBlock(p.agentDir);
+	if (live === null || !live.trim()) return rest;
+	return { "APPEND_SYSTEM.md": recorded?.trim() === live.trim() ? recorded : live, ...rest };
+}
+
 /** Replace what was applied before with `overlay`. Everything touched is backed up first. */
 export function install(p: Paths, overlay: Tree, job: string): Installed {
-	const prev = loadInstalled(p);
+	const active = activeOverlay(p);
+	const recorded = loadInstalled(p);
+	const prev: Installed | null = recorded
+		? { ...recorded, overlay: active }
+		: Object.keys(active).length
+			? { overlay: active, installedAt: new Date().toISOString(), job: "placed by hand", backup: "" }
+			: null;
 	let backup = join(p.state, "backups", stamp());
 	for (let i = 2; existsSync(backup); i++) backup = join(p.state, "backups", `${stamp()}-${i}`);
 	const manifest: BackupManifest = { created: new Date().toISOString(), files: {}, previous: prev };

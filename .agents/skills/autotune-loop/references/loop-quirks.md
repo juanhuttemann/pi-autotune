@@ -111,7 +111,36 @@ update this file when a round discovers a new quirk.
   silently (the arm just never runs). Use the same name for both.
 - **`pgrep -f bench.ts` matches your own shell command.** Check for actual
   `node` processes, not the pattern, before concluding a run is stuck.
-- **The ship-when-correct APPEND_SYSTEM rule is installed** in
-  `~/.pi/agent/APPEND_SYSTEM.md` (marked block). It is the round-9 standing
-  improvement: replicated positive signal on b27 (n=2) and positive on b26.
-  Source overlay: `review/overlays/shipwhen/overlay.json`.
+- **The ship-when-correct rule is NOT installed** (removed 2026-12-24, round 10; copy in
+  `~/.pi/agent/pi-autotune/backups/hand-placed-rule-2026-12-24/`). It had been pasted in
+  by hand, so `installed.json` did not know it, `current` in the bench was empty, and
+  reference runs left it out. It cut tool calls on b27; it did not save time or raise
+  scores. Source overlay: `review/overlays/shipwhen/overlay.json`.
+
+## Extensions and the sandbox (round 10, 2026-12-24)
+
+- **How a candidate is tested:** `src/extcheck.ts` runs the real pi with
+  `src/canary.ts`, a scripted model on loopback, so hooks fire for real. Each case also
+  runs without the extension; if every case passes there too, it is rejected.
+- **Hooks fail quietly.** pi prints `Extension error (...)` on stderr and carries on.
+  Runs record it as `extensionErrors` in `meta.json` and `[HARNESS ERROR]` in the
+  trajectory.
+- **APIs that do not exist fail quietly too.** `ctx.session?.setActiveToolsByName?.()`
+  is a no-op; the call is `pi.setActiveTools([...])`.
+- **Match what the agent does, not what you imagine.** Models write `fuzz.py`, then run
+  `python3 fuzz.py`; a detector that reads only the command line never fires.
+- **Workers run in bubblewrap** (`"sandbox": false` in the config turns it off): the
+  system is read-only, writes to the home folder are discarded, `/tmp` starts empty.
+  `auth.json` stays writable so a refreshed login is not lost. Network and reads are
+  open, so it protects files, not secrets.
+- overlayfs cannot layer over a tmpfs (`/tmp` on WSL): bwrap says `Invalid argument`.
+- The npm pi in `node_modules` starts in ~4s, the installed Pi-Bolt in ~0.1s. Tests use
+  the npm one; `review/overlay.ts` uses `pi` from PATH.
+- **A package can call the model on its own.** pi-memory summarises each session after the
+  run. Count agent turns (`turn_start`), not requests.
+- **An editor that times out has not decided anything.** Its notes start with `TIMED OUT` and
+  the ledger row has `"rc":"timeout"`. The first real trial (b27 rollout, round 10 addendum 1)
+  confirmed this: 153 bash calls, ~50 reading the pi API docs, nothing written in 1200s. When a
+  mechanism editor times out, read its events before concluding the rollout needed no code.
+- **Sandboxes nest only without mounts under home.** The unattended loop therefore lives in
+  `/var/tmp/pi-autotune-auto/`, not in `~/.cache`.

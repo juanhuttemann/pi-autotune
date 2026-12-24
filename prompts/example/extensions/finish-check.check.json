@@ -1,0 +1,5 @@
+{"cases": [
+ {"name": "the named file was never written", "prompt": "Fix the bug, then write `summary.md`.", "steps": [{"tool": "bash", "input": {"command": "echo fixed"}}], "expect": {"continues": true, "model_sees": "summary.md, which does not exist yet"}},
+ {"name": "the file is there", "prompt": "Fix the bug, then write `summary.md`.", "steps": [{"tool": "write", "input": {"path": "summary.md", "content": "done"}}], "expect": {"continues": false}},
+ {"name": "no file was asked for", "prompt": "Fix the bug.", "steps": [], "expect": {"continues": false}}
+]}

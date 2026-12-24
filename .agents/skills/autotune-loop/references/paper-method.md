@@ -75,6 +75,7 @@ Key invariants the paper holds everywhere (and pi-autotune must too):
 | Invariant / domain editors (Propose) | `prompts/propose_inv.md`, `prompts/propose_dom.md`, shared `prompts/editor_common.md`; editors run as pi children via `src/pi.ts` |
 | Probe | engine probe stage; candidate overlays mounted on a CoW copy of `~/.pi/agent` (`src/agentdir.ts`) |
 | Compose | `prompts/compose.md`; component-field evidence validation in `src/engine.ts` |
+| Mechanism editor (tools, hooks, finish checks as pi extensions; the paper's "plugin") | `prompts/propose_mech.md`; tested in the real pi by `src/extcheck.ts` + `src/canary.ts`, sandboxed by `src/sandbox.ts` |
 | Validator (whole-proposal discard rules) | `src/surface.ts` / validation in engine; `ownedSkills` exempts tool-installed skills from collisions |
 | Reflect → library update | `prompts/reflect.md`, `src/library.ts`; library under `~/.pi/agent/pi-autotune/library/` |
 | Consolidator (single installable overlay) | `prompts/consolidate.md`, `src/install.ts` (backup + `/learn undo`) |
@@ -85,6 +86,7 @@ Key invariants the paper holds everywhere (and pi-autotune must too):
 | Non-interactive job driver (beyond paper) | `review/drive-learn.mjs` |
 
 Known deviations from the paper (deliberate, documented in README):
+a third editor scope (mechanism) next to invariant and domain;
 k=1 only (no parallel/sequential recursion yet); one replay sends all session
 requests as one request; library self-management (confirm/contradict/refine,
 retire/archive) goes beyond the paper, per its Appendix G future work.

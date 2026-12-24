@@ -1,0 +1,5 @@
+{"cases": [
+ {"name": "a long timeout is lowered", "steps": [{"tool": "bash", "input": {"command": "cd . && timeout 600 sh -c 'tr \"\\0\" \" \" < /proc/$PPID/cmdline'"}}], "expect": {"contains": "timeout 180"}},
+ {"name": "a short timeout is left alone", "steps": [{"tool": "bash", "input": {"command": "timeout 30 sh -c 'tr \"\\0\" \" \" < /proc/$PPID/cmdline'"}}], "expect": {"contains": "timeout 30"}},
+ {"name": "a number in a string is left alone", "steps": [{"tool": "bash", "input": {"command": "echo 'timeout 999 in a string'"}}], "expect": {"contains": "timeout 999"}}
+]}

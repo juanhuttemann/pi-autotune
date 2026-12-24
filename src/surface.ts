@@ -11,13 +11,16 @@ import { escapeRe, rmrf, runProc } from "./util.ts";
  *   APPEND_SYSTEM.md          appended to the system prompt, sent with EVERY request
  *   skills/<n>/SKILL.md       name + description listed in the prompt; body read on demand
  *   skills/<n>/<files>        files bundled with that skill, referenced relative to it
- *   extensions/<n>.ts         a pi extension (hooks)
+ *   extensions/<n>.ts         a pi extension: tools, hooks, context (or extensions/<n>/index.ts
+ *                             with more .ts files next to it)
+ *   extensions/<n>.check.json scripted runs that show the extension working (extcheck.ts)
  */
 const SURFACE = [
 	/^APPEND_SYSTEM\.md$/,
 	/^skills\/[a-z0-9][a-z0-9-]*\/SKILL\.md$/,
 	/^skills\/[a-z0-9][a-z0-9-]*\/[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/,
-	/^extensions\/[a-z0-9][a-z0-9-]*\.ts$/,
+	/^extensions\/[a-z0-9][a-z0-9-]*(\.ts|\.check\.json)$/,
+	/^extensions\/[a-z0-9][a-z0-9-]*\/[a-z0-9][A-Za-z0-9_-]*\.ts$/,
 ];
 
 const PATH_REF = /(?<![\w/$.])((?:scripts|references|assets|templates)\/[A-Za-z0-9_.\-/]*[A-Za-z0-9_-])/g;
@@ -31,6 +34,19 @@ export interface ValidateOpts {
 	/** Skills this tool installed earlier; re-proposing one is allowed, not a collision. */
 	ownedSkills?: Set<string>;
 	alwaysOnMax: number;
+	/** Extensions the user's pi already has (outside the overlay this tool owns). */
+	existingExtensions?: Set<string>;
+}
+
+/** The extension a path belongs to, or null. */
+export function extensionOf(rel: string): string | null {
+	return /^extensions\/([^/]+?)(?:\.ts|\.check\.json|\/.+)$/.exec(rel)?.[1] ?? null;
+}
+
+/** Extensions pi would load from this tree (a lone check file is not one). */
+export function extensionNames(tree: Tree): string[] {
+	const names = Object.keys(tree).map((r) => /^extensions\/([^/]+?)(?:\.ts|\/index\.ts)$/.exec(r)?.[1]);
+	return [...new Set(names.filter((x): x is string => !!x))];
 }
 
 export function skillNames(tree: Tree): string[] {
@@ -44,7 +60,7 @@ export function validate(tree: Tree, o: ValidateOpts): string[] {
 	const errs: string[] = [];
 	for (const rel of Object.keys(tree)) {
 		if (!SURFACE.some((r) => r.test(rel)))
-			errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, skills/<name>/..., extensions/<name>.ts)`);
+			errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, skills/<name>/..., extensions/<name>.ts, extensions/<name>/*.ts, extensions/<name>.check.json)`);
 	}
 	const always = tree["APPEND_SYSTEM.md"] ?? "";
 	if (always.length > o.alwaysOnMax)
@@ -72,6 +88,15 @@ export function validate(tree: Tree, o: ValidateOpts): string[] {
 	}
 	for (const rel of Object.keys(tree)) {
 		if (rel.startsWith("skills/") && !skills.includes(rel.split("/")[1])) errs.push(`${rel}: skill directory without SKILL.md`);
+	}
+	const exts = extensionNames(tree);
+	for (const name of exts) {
+		if (`extensions/${name}.ts` in tree && `extensions/${name}/index.ts` in tree) errs.push(`extension \`${name}\` exists both as a file and as a folder; keep one`);
+		if (o.existingExtensions?.has(name)) errs.push(`extension \`${name}\` collides with an extension the user's pi already has`);
+	}
+	for (const rel of Object.keys(tree)) {
+		const name = extensionOf(rel);
+		if (name && !exts.includes(name)) errs.push(`${rel}: there is no extensions/${name}.ts (or extensions/${name}/index.ts) for it`);
 	}
 	for (const [rel, text] of Object.entries(tree)) {
 		if (/\$PI_HARNESS\b|\$\{?PI_AUTOTUNE/.test(text)) errs.push(`${rel}: uses a harness-only variable that does not exist in the user's pi`);

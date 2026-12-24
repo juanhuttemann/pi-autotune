@@ -8,7 +8,7 @@ Trace the workflow in the reference rollout(s). Find the EARLIEST observed diver
 from what a careful engineer would do, and fix it with the CHEAPEST effective component:
 - tool errors or mechanical repetition → a script bundled in a skill (`skills/<name>/scripts/`);
 - a recurring workflow with a recognizable trigger → a skill (plus its trigger line);
-- an invariant the agent ignores despite guidance → an extension hook;
+- something only code can enforce → leave it to the mechanism editor, who writes extensions;
 - ordinary sequencing → one concise line in `APPEND_SYSTEM.md`.
 
 Priority: an observed divergence first, then a repeated concrete failure, then a risk

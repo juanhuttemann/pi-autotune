@@ -9,5 +9,5 @@ contract, a decision rule, or an encoding. The default home is a skill with a cl
 trigger. Hard rules:
 - Never invent an authority, identifier, standard or citation.
 - State knowledge the agent can apply and check, not background reading.
-- Do not diagnose commands, retries, scripts or hooks. Those belong to the invariant
-  editor.
+- Do not diagnose commands, retries, scripts or hooks. Those belong to the
+  invariant and mechanism editors.

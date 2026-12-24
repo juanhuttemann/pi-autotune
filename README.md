@@ -45,10 +45,12 @@ For each task (the current session, or a task folder):
 1. **Reference.** Your pi, exactly as configured, replays the task. The full transcript
    is kept, next to your original session. Your follow-up messages there ("that's
    wrong", "also do X") are the most direct evidence of what went wrong.
-2. **Propose.** Two editors on the *improver* model each edit a copy of the overlay. The
+2. **Propose.** Three editors on the *improver* model each edit a copy of the overlay. The
    **invariant** editor works on *how the agent works* (procedure, tools, verification).
    The **domain** editor works on *what a practitioner knows* (contracts, traps,
-   checkable rules). Keeping the harness unchanged is always a valid answer.
+   checkable rules). The **mechanism** editor writes *code around the model*: pi extensions
+   that add tools, correct or block calls, trim results, or send the agent back when it stops
+   too early. Keeping the harness unchanged is always a valid answer.
 3. **Probe.** Your pi runs the same task again under each candidate.
 4. **Compose.** A composer compares the candidates' transcripts with the reference.
    It keeps, revises or drops each edit, and every decision must cite a moment in the
@@ -97,18 +99,29 @@ held-out checks run only after the proposal is final, and only for the report.
 | `APPEND_SYSTEM.md` (a marked block) | appended to the system prompt on every request (capped) |
 | `skills/<name>/SKILL.md` | listed by name and description; the body is read only when relevant |
 | `skills/<name>/scripts/…` | helper scripts bundled with that skill |
-| `extensions/<name>.ts` | hooks, for rules the agent keeps ignoring |
+| `extensions/<name>.ts` or `extensions/<name>/` | code in the agent loop: tools, hooks, finish checks, context |
+| `extensions/<name>.check.json` | scripted runs that show the extension working |
 
 A validator rejects:
 - off-surface files and paths that won't exist on your machine;
 - scripts whose interpreter you don't have, or that fail a syntax check;
 - skills that collide with ones you already have;
+- extensions that fail their own checks (below);
 - anything naming files or functions from the training workspaces, since the overlay is
   installed for all work.
 
 Your own text in `APPEND_SYSTEM.md` is never touched. Only the block between
 `<!-- pi-autotune:begin -->` and `<!-- pi-autotune:end -->` belongs to this tool. A later
 `/learn` replaces that block, so changes don't stack.
+
+### How extensions are tested
+
+Before a model run is spent on an extension, its check file is played in your real pi with a
+scripted stand-in for the model: offline, sandboxed, in seconds. The extension must load, no
+hook may throw, ordinary work must still succeed, the agent must be able to finish, and every
+case must hold. Each case is also run without the extension; if nothing fails there, the
+extension has not been shown to do anything and is rejected. This needs Linux with
+`bubblewrap`. Elsewhere extensions are not accepted, and the other two editors work as usual.
 
 ## Safety
 
@@ -117,10 +130,15 @@ Your own text in `APPEND_SYSTEM.md` is never touched. Only the block between
   candidate overlay on top. The report says whether the real config changed during the
   job.
 - **Replays** run in a throwaway copy of the starting state (for a git repo, a clone with
-  the remote removed). The replayed requests can still run commands and reach the
-  network, as they did the first time.
+  the remote removed). On Linux with `bubblewrap`, writes outside that copy are discarded:
+  the system is read-only, your home folder is a throwaway layer and `/tmp` starts empty.
+  Only `auth.json` stays writable, so a refreshed login is kept. The replayed requests can
+  still run commands, read your files and reach the network, as they did the first time.
 - **The improver model reads** the requests, the code and the run transcripts. Pick a
   provider you're comfortable sending those to.
+- **Extensions are code that runs with your permissions** once applied. Read them in the
+  report first. A tripwire refuses network calls, `process.env`, `eval` and foreign imports,
+  but it is not a security boundary.
 - **Apply** backs up every file it touches. `/learn undo` restores the backup.
 
 ## Concurrency
@@ -174,6 +192,7 @@ A `/learn ... --verify` with a populated library is expensive (two improvement p
 before spending that; `--yes` skips the question.
 | `workerTimeoutSec` / `editorTimeoutSec` | 900 / 1200 | per run |
 | `alwaysOnMax` | 4000 | cap on always-on characters |
+| `sandbox` | on where available | discard what runs write outside their folder |
 
 State lives in `~/.pi/agent/pi-autotune/`: the library, the ledger, reports, backups, and
 what is currently installed. Run records go in `~/.cache/pi-autotune/`.

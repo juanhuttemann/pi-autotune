@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Job, RunMeta, TaskSummary } from "./engine.ts";
 import type { Library } from "./library.ts";
 import { median, permTest, stratifiedPerm } from "./stats.ts";
-import { skillNames } from "./surface.ts";
+import { extensionNames, skillNames } from "./surface.ts";
 import type { Task } from "./tasks.ts";
 import type { Tree } from "./tree.ts";
 
@@ -83,11 +83,7 @@ export async function verify(
 					runs.push(`${g.passed}/${g.total}`);
 				} else runs.push("ungraded");
 			}
-			const head = (ov["APPEND_SYSTEM.md"] ?? "").trim().split("\n")[0]?.slice(0, 60) ?? "";
-			const sk = skillNames(ov);
-			const loaded = metas.filter(
-				(m) => (head || sk.length) && (!head || m.system.addendum.includes(head)) && sk.every((s) => m.system.skills.includes(s)),
-			).length;
+			const loaded = metas.filter((m) => loadedIn(m, ov)).length;
 			return [
 				{
 					n: metas.length,
@@ -113,6 +109,17 @@ export async function verify(
 		rows.push({ task: t.id, current: cur, proposed: pro, p });
 	}
 	return { rows, pooledP: groups.length ? stratifiedPerm(groups) : null, fingerprintsOk };
+}
+
+/** Whether everything in the overlay reached the run: its rule, its skills, its extensions. */
+function loadedIn(m: RunMeta, ov: Tree): boolean {
+	const head = (ov["APPEND_SYSTEM.md"] ?? "").trim().split("\n")[0]?.slice(0, 60) ?? "";
+	return (
+		Object.keys(ov).length > 0 &&
+		(!head || m.system.addendum.includes(head)) &&
+		skillNames(ov).every((s) => m.system.skills.includes(s)) &&
+		(!extensionNames(ov).length || !m.extensionErrors?.length)
+	);
 }
 
 function jobMeta(job: Job, t: Task, label: string): RunMeta | null {
@@ -222,8 +229,6 @@ function armRow(job: Job, t: Task, prefix: string, n: number, ov: Tree): [ArmRow
 			runs.push(`${g.passed}/${g.total}`);
 		} else runs.push("ungraded");
 	}
-	const head = (ov["APPEND_SYSTEM.md"] ?? "").trim().split("\n")[0]?.slice(0, 60) ?? "";
-	const sk = skillNames(ov);
 	return [
 		{
 			n: metas.length,
@@ -235,7 +240,7 @@ function armRow(job: Job, t: Task, prefix: string, n: number, ov: Tree): [ArmRow
 			medianFirstInput: median(metas.map((m) => m.firstInputTokens ?? 0)),
 			timeouts: metas.filter((m) => m.rc === "timeout").length,
 			skillReads: metas.reduce((x, m) => x + m.skillReads, 0),
-			overlayLoaded: metas.filter((m) => (head || sk.length) && (!head || m.system.addendum.includes(head)) && sk.every((s) => m.system.skills.includes(s))).length,
+			overlayLoaded: metas.filter((m) => loadedIn(m, ov)).length,
 			leaks: metas.filter((m) => m.leaks.length).length,
 		},
 		fr,

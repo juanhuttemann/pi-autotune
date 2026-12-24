@@ -135,7 +135,7 @@ spawnSync(process.execPath, ${JSON.stringify([FAKE])}, { stdio: "inherit" });`,
 	);
 	const job = new Job("job-slots", {
 		paths: paths2,
-		config: { ...DEFAULTS, concurrency: { fake: 2 }, workerTimeoutSec: 60, editorTimeoutSec: 60, piCommand: [process.execPath, slow] },
+		config: { ...DEFAULTS, concurrency: { fake: 2 }, sandbox: false, workerTimeoutSec: 60, editorTimeoutSec: 60, piCommand: [process.execPath, slow] },
 		worker: "fake/worker",
 		improver: "fake/improver",
 		limiter,

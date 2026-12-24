@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+- A third editor, the mechanism editor, writes pi extensions: tools, `tool_call` and
+  `tool_result` hooks, finish checks, context and compaction. The editors get the docs and
+  examples of the running pi.
+- Extensions ship a `.check.json` and are tested in the real pi with a scripted model, with
+  and without the extension, before any model run. Broken ones used to pass validation.
+- Worker runs are sandboxed with bubblewrap where available (`"sandbox": false` turns it off).
+- Workers run your pi plus the candidate and nothing else. The bash timeout cap that was added
+  to every run is now an ordinary candidate (`review/overlays/bashcap`), and the
+  `programmable` layer, two of whose three parts did not work, is gone.
+- A block placed in `APPEND_SYSTEM.md` by hand counts as installed: reference runs include it
+  and `/learn undo` restores it.
+- Hook errors during runs are recorded and shown to the composer.
+- An editor that hits its time limit is reported as such, not as "no change".
+- `review/unattended.ts` runs review rounds without supervision: the autotune-loop skill in pi,
+  sandboxed in a private copy, gated by the tests, delivered on its own branch.
+- `review/overlay.ts` checks, installs and undoes overlay candidates; the bench refuses unknown
+  arms and overlays whose extensions do not work.
+
 - Grader details now keep stderr alongside the JSON score line, so benchmark and
   report failures show why a check failed instead of only the last JSON line.
 - Held-out verification progress stays on the `verify` step while the library

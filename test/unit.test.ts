@@ -6,9 +6,7 @@ import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { applyOverlay, BEGIN, END, installBashCap, routeModels, stripOwned } from "../src/agentdir.ts";
-import { BASH_CAP_EXTENSION, capBashTimeout, BASH_TIMEOUT_CAP_SECONDS } from "../src/bashcap.ts";
-import { isFuzzShape, MINIMAL_TOOL_SET, PROGRAMMABLE_EXTENSION, FUZZ_BLOCK_REASON } from "../src/programmable.ts";
+import { applyOverlay, BEGIN, END, makeProbeAgent, routeModels, stripOwned } from "../src/agentdir.ts";
 import { parseArgs } from "../src/args.ts";
 import { renderProgress } from "../src/widget.ts";
 import { rankModels, renderPicker } from "../src/picker.ts";
@@ -17,7 +15,7 @@ import { familiarModels, normalizeModelId, resolveModelId, searchModels } from "
 import { checkConsolidateNotes } from "../src/engine.ts";
 import type { Paths } from "../src/config.ts";
 import { leakHits, parseEvents } from "../src/events.ts";
-import { install, undo } from "../src/install.ts";
+import { activeOverlay, install, undo } from "../src/install.ts";
 import { piCommand } from "../src/pi.ts";
 import { runProc } from "../src/util.ts";
 import { Limiter, looksLocal } from "../src/proxy.ts";
@@ -651,54 +649,33 @@ test("searchable model picker: yours first, every word anywhere, exact and close
 	assert.match(renderPicker("Pick", { query: "zz", selected: 0 }, [], 6, new Set(), 80).join("\n"), /no model matches/);
 });
 
-test("bashcap: caps embedded long timeouts, leaves strings and short timeouts alone", () => {
-	const cap = BASH_TIMEOUT_CAP_SECONDS;
-	// the exact spiral patterns from the b27 baseline run
-	assert.equal(capBashTimeout("cd /x && timeout 300 python3 test.py; echo exit=$?", undefined).command, `cd /x && timeout ${cap} python3 test.py; echo exit=$?`);
-	assert.equal(capBashTimeout("timeout 600 python3 test.py", undefined).command, `timeout ${cap} python3 test.py`);
-	assert.equal(capBashTimeout("a && timeout 200 b || timeout 500 c", undefined).command, `a && timeout ${cap} b || timeout ${cap} c`);
-	// untouched: no timeout, short timeout, timeout inside a string literal
-	assert.equal(capBashTimeout("npm test 2>&1 | tail -5", undefined).command, "npm test 2>&1 | tail -5");
-	assert.equal(capBashTimeout("timeout 30 python3 x.py", undefined).command, "timeout 30 python3 x.py");
-	assert.equal(capBashTimeout('echo "timeout 999 in a string"', undefined).command, 'echo "timeout 999 in a string"');
-	// explicit tool timeout arg is capped too
-	assert.equal(capBashTimeout("python3 x.py", 900).timeout, cap);
-	assert.equal(capBashTimeout("python3 x.py", 60).timeout, 60);
+test("a rule placed by hand is part of the active overlay, and undo brings it back (round 9)", () => {
+	const agentDir = tmp();
+	const p: Paths = { agentDir, state: join(agentDir, "pi-autotune"), work: tmp() };
+	assert.deepEqual(activeOverlay(p), {});
+	writeFileSync(join(agentDir, "APPEND_SYSTEM.md"), `Mine.\n\n${BEGIN}\nBy hand.\n${END}\n`);
+	assert.deepEqual(activeOverlay(p), { "APPEND_SYSTEM.md": "By hand." });
+	install(p, { "APPEND_SYSTEM.md": "Learned.", "extensions/a/index.ts": "x", "extensions/a.check.json": "{}" }, "job");
+	assert.equal(activeOverlay(p)["APPEND_SYSTEM.md"], "Learned.");
+	undo(p);
+	assert.deepEqual(activeOverlay(p), { "APPEND_SYSTEM.md": "By hand." });
+	assert.ok(!existsSync(join(agentDir, "extensions")), "no empty folders left");
+	assert.match(readFileSync(join(agentDir, "APPEND_SYSTEM.md"), "utf8"), /^Mine\./);
 });
 
-test("bashcap: installBashCap drops the extension into a worker agent dir", () => {
-	const dir = tmp();
-	installBashCap(dir);
-	const p = join(dir, "extensions", "bash-cap.ts");
-	assert.ok(existsSync(p), "extension file written");
-	assert.equal(readFileSync(p, "utf8"), BASH_CAP_EXTENSION);
-	// idempotent
-	installBashCap(dir);
-	assert.equal(readFileSync(p, "utf8"), BASH_CAP_EXTENSION);
+test("validator: extension folders, orphan check files, collisions with the user's extensions", () => {
+	const ok = { "extensions/a/index.ts": "x", "extensions/a/helper.ts": "x", "extensions/a.check.json": "{}" };
+	assert.deepEqual(validate(ok, V), []);
+	assert.match(validate(ok, { ...V, existingExtensions: new Set(["a"]) }).join(), /collides with an extension/);
+	assert.match(validate({ "extensions/b.check.json": "{}" }, V).join(), /there is no extensions\/b\.ts/);
+	assert.match(validate({ ...ok, "extensions/a.ts": "x" }, V).join(), /both as a file and as a folder/);
 });
 
-test("programmable: isFuzzShape pairs randomised generation with an exhaustive comparator", () => {
-	// the observed b27 spiral: random puzzles + itertools.product brute force
-	assert.equal(isFuzzShape("python3 -c 'import random; from itertools import product; print(list(product(range(3),repeat=2)))'"), true);
-	assert.equal(isFuzzShape("import random, itertools\nfor _ in range(5000):\n    itertools.product(range(10), repeat=3)"), true);
-	// single signals are not enough — a targeted test may use either alone
-	assert.equal(isFuzzShape("python3 -m unittest test_calc -v"), false);
-	assert.equal(isFuzzShape("timeout 600 python3 fuzz.py"), false, "a big timeout alone is not a fuzz harness");
-	assert.equal(isFuzzShape("import random; random.shuffle(x)"), false, "random alone is not a fuzz harness");
-	assert.equal(isFuzzShape("itertools.combinations(range(5), 2)"), false, "combinations alone is not a fuzz harness");
-	assert.equal(isFuzzShape(""), false);
-	assert.ok(FUZZ_BLOCK_REASON.includes("validate_solver"), "the block reason points at the cheap alternative");
-	assert.deepEqual([...MINIMAL_TOOL_SET], ["read", "bash", "edit", "write"]);
-});
-
-test("programmable: the embedded extension source carries all three levers", () => {
-	// registerTool + validate_solver (lever 1), tool_call block (lever 2), setActiveToolsByName (lever 3)
-	assert.ok(PROGRAMMABLE_EXTENSION.includes("registerTool"));
-	assert.ok(PROGRAMMABLE_EXTENSION.includes("validate_solver"));
-	assert.ok(PROGRAMMABLE_EXTENSION.includes("tool_call"));
-	assert.ok(PROGRAMMABLE_EXTENSION.includes("block: true"));
-	assert.ok(PROGRAMMABLE_EXTENSION.includes("setActiveToolsByName"));
-	// the embedded detector must agree with the exported one on the spiral shape
-	const m = PROGRAMMABLE_EXTENSION.match(/function isFuzzShape\(command\) \{[\s\S]*?\n\}/);
-	assert.ok(m, "embedded isFuzzShape present");
+test("a worker's agent dir is the user's config plus the overlay, and nothing else", async () => {
+	const real = tmp();
+	mkdirSync(join(real, "extensions"));
+	writeFileSync(join(real, "extensions", "mine.ts"), "x");
+	const dst = join(tmp(), "agent");
+	await makeProbeAgent(real, dst, real, { "extensions/cand.ts": "y" }, () => {});
+	assert.deepEqual(Object.keys(readTree(dst)).sort(), ["extensions/cand.ts", "extensions/mine.ts"]);
 });

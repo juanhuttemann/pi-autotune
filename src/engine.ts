@@ -4,11 +4,13 @@ import { dirname, isAbsolute, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { configHash, makeEditorAgent, makeProbeAgent, type Route, routeModels, snapshot } from "./agentdir.ts";
 import type { Config, Paths } from "./config.ts";
+import { checkExtensions, extensionErrorsIn, type PiReference, REFERENCE_DOCS } from "./extcheck.ts";
 import { leakHits } from "./events.ts";
 import { Library, provenance, retiredReason } from "./library.ts";
 import { type PiResult, runPi } from "./pi.ts";
 import type { Limiter } from "./proxy.ts";
-import { checkScripts, skillNames, validate } from "./surface.ts";
+import { sandboxProblem } from "./sandbox.ts";
+import { checkScripts, extensionNames, extensionOf, skillNames, validate } from "./surface.ts";
 import type { Score, Task } from "./tasks.ts";
 import { readTree, type Tree, treeDiff, treeHash, treesEqual, writeTree } from "./tree.ts";
 import { mkdirp, readJson, rmrf, Semaphore, writeJson, writeText } from "./util.ts";
@@ -38,6 +40,10 @@ export interface RunMeta {
 	skillScriptRuns: number;
 	touched: string[];
 	leaks: string[];
+	/** Hooks that threw, or extensions that did not load, during the run. */
+	extensionErrors?: string[];
+	/** Whether writes outside the run folder were discarded. */
+	sandboxed?: boolean;
 	final: string;
 }
 
@@ -84,6 +90,12 @@ export interface TrainOpts {
 /** A library entry counts as reused when at least this share of a candidate came from it. */
 export const REUSE_MIN = 0.2;
 
+/** The editors that propose changes, each with its own scope and prompt (prompts/propose_*.md). */
+export const SCOPES = ["inv", "dom", "mech"] as const;
+/** Tries an editor gets to satisfy the validator. Code needs more rounds than prose. */
+const TRIES = 2;
+const TRIES_WITH_EXTENSIONS = 4;
+
 /** The steps of one /learn, in order, for progress display. */
 export const STAGES = ["reference", "propose", "probe", "compose", "check", "reflect", "merge", "verify"] as const;
 export type Stage = (typeof STAGES)[number];
@@ -97,6 +109,8 @@ export interface JobDeps {
 	routes: Route[];
 	/** What was applied before: the part of the harness this job may replace. */
 	owned: Tree;
+	/** Docs and examples of the running pi, shown to the editors. */
+	piReference?: PiReference;
 	log: (line: string) => void;
 	/** Progress: which step is running, with a short human detail. */
 	stage?: (stage: Stage, detail: string) => void;
@@ -127,12 +141,20 @@ export class Job {
 	 * skill created while a job runs is still caught.
 	 */
 	private existingSkills = new Set<string>();
+	private existingExtensions = new Set<string>();
 
 	private async refreshSkills(): Promise<void> {
 		for (const name of skillNames(this.d.owned)) this.existingSkills.add(name);
 		// The live config, not just the job's snapshot: the user can add a skill while a job runs.
 		for (const d of [join(this.d.paths.agentDir, "skills"), join(this.snap, "skills"), join(homedir(), ".agents", "skills")])
 			if (existsSync(d)) for (const n of readdirSync(d)) this.existingSkills.add(n);
+		const mine = new Set(Object.keys(this.d.owned).map(extensionOf));
+		for (const d of [join(this.d.paths.agentDir, "extensions"), join(this.snap, "extensions")])
+			if (existsSync(d))
+				for (const f of readdirSync(d)) {
+					const n = f.replace(/\.(ts|js)$/, "");
+					if (!mine.has(n) && !f.endsWith(".check.json")) this.existingExtensions.add(n);
+				}
 	}
 
 	/** The persistent experience library R (shared by every /learn). */
@@ -190,8 +212,13 @@ export class Job {
 			await makeProbeAgent(this.snap, join(wd, "agent"), this.d.paths.agentDir, overlay, this.route(runId));
 			this.d.log(`[${task.id}] ${label}: running`);
 			mkdirp(rd);
+			// Every arm runs the same way, so a contrast never comes from the sandbox.
+			const sandboxed = this.d.config.sandbox !== false && !(await sandboxProblem());
+			const auth = join(this.d.paths.agentDir, "auth.json");
 			const r = await runPi({
 				agentDir: join(wd, "agent"),
+				// auth.json stays writable: a refreshed login token that was discarded would log the user out.
+				...(sandboxed ? { sandbox: { writable: [wd, auth], network: true } } : {}),
 				cwd,
 				prompt: task.prompt,
 				model: this.d.worker,
@@ -201,7 +228,8 @@ export class Job {
 				command: this.d.config.piCommand,
 			});
 			const q = this.d.limiter.stats(runId);
-			writeText(join(rd, "trajectory.md"), r.trajectory);
+			const extensionErrors = extensionErrorsIn(r.stderrTail, overlay);
+			writeText(join(rd, "trajectory.md"), [r.trajectory, ...extensionErrors.map((e) => `[HARNESS ERROR] ${e}`)].join("\n\n"));
 			writeText(join(rd, "deliverable.diff"), await task.deliverable(wsRoot));
 			writeJson(join(rd, "harness.json"), overlay);
 			const sub = relative(wsRoot, cwd);
@@ -228,6 +256,8 @@ export class Job {
 				skillScriptRuns: r.skillScriptRuns,
 				touched,
 				leaks: leakHits(`${r.trajectory}\n${r.final}`, task.hiddenMarkers),
+				extensionErrors,
+				sandboxed,
 				final: r.final,
 			};
 			// Retrospective grade (only for task folders with a check). Stored apart from
@@ -296,10 +326,20 @@ export class Job {
 		// one is legitimate; only the user's own skills collide (job16 dropped overlay skills
 		// it believed the user owned, leaving APPEND rules pointing at nothing).
 		const ownedSkills = new Set(skillNames(this.d.owned));
-		return validate(tree, { forbidden: this.forbidden, existingSkills: this.existingSkills, ownedSkills, alwaysOnMax: this.d.config.alwaysOnMax });
+		return validate(tree, { forbidden: this.forbidden, existingSkills: this.existingSkills, ownedSkills, existingExtensions: this.existingExtensions, alwaysOnMax: this.d.config.alwaysOnMax });
 	}
 
-	/** One agentic editing session on the improver model, with one validator retry. */
+	/** pi's own docs and examples, for writing extensions against the API that is really there. */
+	private piContext(ctx: string): void {
+		cpSync(join(PROMPTS, "example"), join(ctx, "pi", "worked-example"), { recursive: true });
+		const ref = this.d.piReference;
+		if (!ref) return;
+		for (const f of REFERENCE_DOCS) if (existsSync(join(ref.docs, f))) cpSync(join(ref.docs, f), join(ctx, "pi", "docs", f));
+		const ex = join(ref.examples, "extensions");
+		if (existsSync(ex)) for (const f of readdirSync(ex)) if (f.endsWith(".ts")) cpSync(join(ex, f), join(ctx, "pi", "examples", f));
+	}
+
+	/** One agentic editing session on the improver model; validator messages go back to it. */
 	async editor(
 		scopeDir: string,
 		label: string,
@@ -323,6 +363,7 @@ export class Job {
 			writeTree(start, join(ctx, "harness"));
 			this.installedContext(ctx);
 			this.assertNoLeak(ws, markers);
+			this.piContext(ctx); // after the leak check: pi's docs use everyday file names
 			const runId = `${scopeDir}.${label}`.replace(/\//g, ".");
 			makeEditorAgent(join(wd, "agent"), this.d.paths.agentDir, this.d.improver, this.route(runId));
 			const text = prompt("editor_common").replaceAll("{alwaysOnMax}", String(this.d.config.alwaysOnMax)) + "\n" + instructions;
@@ -346,13 +387,18 @@ export class Job {
 			let traj = r.trajectory;
 			let tree = readTree(join(ctx, "harness"));
 			const notesOf = (t: string) => (/<notes>([\s\S]*?)<\/notes>/.exec(t)?.[1] ?? t).trim();
-			const check = async () => [...this.validateTree(tree), ...(await checkScripts(tree)), ...(checkNotes?.(notesOf(notes), tree) ?? [])];
+			const check = async () => {
+				const e = [...this.validateTree(tree), ...(await checkScripts(tree)), ...(checkNotes?.(notesOf(notes), tree) ?? [])];
+				// Only a well-formed overlay is worth executing.
+				return e.length ? e : checkExtensions(tree, { base: this.snap, command: this.d.config.piCommand });
+			};
 			let errs = await check();
 			const attempts = [errs];
-			if (errs.length) {
-				this.d.log(`editor ${label}: validator rejected ${errs.length} issue(s); one retry`);
+			while (errs.length && attempts.length < (extensionNames(tree).length ? TRIES_WITH_EXTENSIONS : TRIES)) {
+				this.checkAbort();
+				this.d.log(`editor ${label}: validator rejected ${errs.length} issue(s); try ${attempts.length + 1}`);
 				const fix = `${text}\n\n## Your previous edit was REJECTED by the validator\n${errs.map((e) => `- ${e}`).join("\n")}\nYour edits are still in context/harness/. Fix them and reply again with <notes>.`;
-				r = await go(fix, 2);
+				r = await go(fix, attempts.length + 1);
 				cost += r.cost;
 				notes = r.final;
 				traj += `\n\n[RETRY]\n${r.trajectory}`;
@@ -361,20 +407,25 @@ export class Job {
 				attempts.push(errs);
 			}
 			let fellBack = false;
+			// Running out of time is not a decision to change nothing: say so where it is read.
+			if (!errs.length && r.rc === "timeout") {
+				this.d.log(`editor ${label}: hit its ${this.d.config.editorTimeoutSec}s limit`);
+				notes = `TIMED OUT after ${this.d.config.editorTimeoutSec}s; ${treesEqual(tree, start) ? "nothing was written, which is not evidence that nothing is needed" : "this is the last state it wrote"}\n\n${notesOf(notes)}`;
+			}
 			if (errs.length) {
-				this.d.log(`editor ${label}: rejected twice; keeping its starting harness`);
+				this.d.log(`editor ${label}: rejected ${attempts.length} times; keeping its starting harness`);
 				tree = start;
 				// Extract the model's notes before prefixing: wrapping the raw reply and then
 				// calling notesOf() would re-extract only the <notes> block and erase this marker.
 				notes = `FALLBACK (validator: ${errs.join("; ")})\n\n${notesOf(notes)}`;
 				fellBack = true;
 			}
-			const res: EditResult = { tree, notes: notesOf(notes), cost, validator: attempts, fellBack };
+			const res: EditResult = { tree, notes: fellBack || r.rc === "timeout" ? notes : notesOf(notes), cost, validator: attempts, fellBack };
 			writeText(join(od, "trajectory.md"), traj);
 			writeJson(resPath, res);
 			this.editorCost += cost;
 			rmrf(wd);
-			this.ledger({ stage: "edit", scope: scopeDir, label, cost, rejected: attempts.map((a) => a.length), fellBack });
+			this.ledger({ stage: "edit", scope: scopeDir, label, cost, rejected: attempts.map((a) => a.length), fellBack, rc: r.rc });
 			this.d.log(`editor ${label}: done ($${cost.toFixed(4)})`);
 			return res;
 		});
@@ -420,21 +471,22 @@ export class Job {
 			return { ...base, skipped: "reference run unusable" };
 		}
 		const visible = (lib?.entries() ?? []).filter((x) => x !== task.id).length;
-		st("propose", visible ? `two editors study the run and ${visible} library entr${visible === 1 ? "y" : "ies"}` : "two editors study the run and propose changes");
-		const [inv, dom] = await Promise.all(
-			(["inv", "dom"] as const).map((s) =>
+		st("propose", visible ? `three editors study the run and ${visible} library entr${visible === 1 ? "y" : "ies"}` : "three editors study the run and propose changes");
+		const edits = await Promise.all(
+			SCOPES.map((s) =>
 				this.editor(scope, `${s}1`, prompt(`propose_${s}`), (c) => this.baseContext(task, c, ["ref1"], lib), H, task.hiddenMarkers),
 			),
 		);
 		const cands: Array<{ id: string; r: EditResult; probe: string }> = [];
-		for (const [id, r] of [["inv1", inv], ["dom1", dom]] as const) {
+		for (const [i, r] of edits.entries()) {
+			const id = `${SCOPES[i]}1`;
 			if (treesEqual(r.tree, H)) continue; // KEEP_BASE
 			const same = cands.find((c) => treesEqual(c.r.tree, r.tree));
 			cands.push({ id, r, probe: same ? same.probe : `${arm}probe_${id}` }); // identical candidates share one probe
 		}
-		const notes: Record<string, string> = { inv1: inv.notes, dom1: dom.notes };
+		const notes: Record<string, string> = Object.fromEntries(edits.map((r, i) => [`${SCOPES[i]}1`, r.notes]));
 		if (!cands.length) {
-			this.d.log(`[${task.id}] both editors kept the base harness; nothing to compose`);
+			this.d.log(`[${task.id}] every editor kept the base harness; nothing to compose`);
 			return { ...base, notes };
 		}
 		const probes = [...new Set(cands.map((c) => c.probe))];
@@ -478,7 +530,7 @@ export class Job {
 		const entries = (lib?.entries() ?? []).filter((x) => x !== task.id);
 		const provAdopted = lib && !treesEqual(adopted, H) ? provenance(adopted, H, lib, entries) : {};
 		const provCands = cands.map((c) => (lib ? provenance(c.r.tree, H, lib, entries) : {}));
-		const cited = lib ? lib.cited([inv.notes, dom.notes, comp.notes].join("\n")) : [];
+		const cited = lib ? lib.cited([...edits.map((r) => r.notes), comp.notes].join("\n")) : [];
 		const keptLines = comp.notes.split("\n").filter((l) => /^[\s>*`-]*(kept|revised)\b/i.test(l)).join("\n");
 		const citedKept = lib ? lib.cited(keptLines) : [];
 		const used: UsedEntry[] = entries

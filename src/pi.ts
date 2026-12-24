@@ -1,6 +1,7 @@
 import { createWriteStream, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { parseEvents, type RunStats } from "./events.ts";
+import { type SandboxOpts, sandboxArgs } from "./sandbox.ts";
 import { runProc, writeText } from "./util.ts";
 
 /**
@@ -27,6 +28,8 @@ export interface PiRun {
 	flags?: string[];
 	signal?: AbortSignal;
 	command?: string[];
+	/** Discard writes outside these paths. */
+	sandbox?: SandboxOpts;
 }
 
 export interface PiResult extends RunStats {
@@ -66,7 +69,8 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 	// child holding the pipe. runProc kills it after a short grace period; the events are
 	// already on disk and parseEvents reads exactly those.
 	const t0 = Date.now();
-	const proc = await runProc(cmd, args, {
+	const [c, a] = r.sandbox ? sandboxArgs(cmd, args, r.sandbox) : [cmd, args];
+	const proc = await runProc(c, a, {
 		cwd: r.cwd,
 		env,
 		timeoutMs: r.timeoutSec * 1000,

@@ -19,6 +19,8 @@ export interface Config {
 	verifyRuns: number;
 	/** Command used to start pi (default: the running pi). */
 	piCommand?: string[];
+	/** Run workers with writes outside the run folder discarded (default: on where available). */
+	sandbox?: boolean;
 }
 
 export const DEFAULTS: Config = {

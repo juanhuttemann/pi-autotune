@@ -16,6 +16,9 @@ Each has its `EXPERIENCE.md` (an editable copy), its harness, and `this_task_use
 whether an editor cited it, how much of a candidate was taken from it, and whether that
 material survived the probes into the adopted harness.
 
+For an extension, the evidence is the moment it fired and what the agent did next. An extension
+that never fired in any rollout belongs under Unsupported.
+
 Extract lessons: which change addressed which deficiency, under what conditions, and
 with what consequence. Keep a lesson ONLY if a contrast between rollouts supports it.
 That a harness was adopted does not, by itself, show that its changes help or transfer.

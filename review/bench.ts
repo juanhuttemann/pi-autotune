@@ -2,16 +2,18 @@
 // Accuracy benchmark: runs held-out task folders with checks under two harness overlays
 // (current installed aster overlay vs empty baseline), alternates arms, and reports scores.
 // Usage: node review/bench.ts [bench-dir] [--runs N] [--model provider/id] [--arms current,baseline] [--only id,id]
-import { mkdtempSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, loadInstalled, type Paths } from "../src/config.ts";
+import { loadConfig, type Paths } from "../src/config.ts";
 import { Job } from "../src/engine.ts";
+import { checkExtensions } from "../src/extcheck.ts";
+import { activeOverlay } from "../src/install.ts";
 import { Limiter } from "../src/proxy.ts";
 import { median, permTest } from "../src/stats.ts";
 import { loadFolderTasks, type Task } from "../src/tasks.ts";
 import { readJson, rmrf } from "../src/util.ts";
+import { loadOverlay } from "./overlays.ts";
 
 const argv = process.argv.slice(2);
 const opt = (name: string, dflt: string | null = null) => {
@@ -28,14 +30,10 @@ const overlayArgs: Record<string, Record<string, string>> = {};
 for (let i = 0; i < argv.length; i++) {
 	if (argv[i] === "--overlay" && argv[i + 1]) {
 		const [name, file] = argv[i + 1].split("=");
-		if (name && file) {
-			const parsed = JSON.parse(readFileSync(resolve(file), "utf8"));
-			overlayArgs[name] = parsed.overlay ?? parsed;
-		}
+		if (name && file) overlayArgs[name] = loadOverlay(file);
 	}
 }
 const armNames = (opt("--arms", `baseline,current${Object.keys(overlayArgs).map((n) => `,${n}`).join("")}`) ?? "baseline,current").split(",");
-const arms = armNames.filter((a) => a === "baseline" || a === "current" || a in overlayArgs);
 const only = (opt("--only", "") ?? "").split(",").filter(Boolean);
 const agentDir = process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
 const real: Paths = { agentDir, state: join(agentDir, "pi-autotune"), work: join(homedir(), ".cache", "pi-autotune") };
@@ -51,7 +49,15 @@ if (!model || !model.includes("/")) {
 	console.error("need --model provider/id or config.worker/improver");
 	process.exit(2);
 }
-const currentOverlay = loadInstalled(real)?.overlay ?? {};
+const currentOverlay = activeOverlay(real);
+const unknown = armNames.filter((a) => a !== "baseline" && a !== "current" && !(a in overlayArgs));
+if (unknown.length) {
+	console.error(`unknown arm(s): ${unknown.join(", ")} (known: baseline, current${Object.keys(overlayArgs).map((n) => `, ${n}`).join("")})`);
+	process.exit(2);
+}
+// With nothing installed, "current" would be a second baseline posing as a comparison.
+const arms = armNames.filter((a) => a !== "current" || Object.keys(currentOverlay).length);
+if (arms.length < armNames.length) console.error("note: nothing is installed, so the `current` arm is the baseline; skipping it");
 const overlays: Record<string, Record<string, string>> = { baseline: {}, current: currentOverlay, ...overlayArgs };
 
 const root = mkdtempSync(join(tmpdir(), "pi-autotune-bench-"));
@@ -70,6 +76,14 @@ const job = new Job("bench", {
 	signal: new AbortController().signal,
 });
 await job.init();
+for (const arm of arms) {
+	const errs = await checkExtensions(overlays[arm], { base: job.snap, command: config.piCommand });
+	if (!errs.length) continue;
+	console.error(`arm ${arm}: its extensions do not work, so there is nothing to measure:\n${errs.map((e) => `- ${e}`).join("\n")}`);
+	await limiter.stop();
+	rmrf(root);
+	process.exit(2);
+}
 
 const tasks = loadFolderTasks([benchDir]).filter((t) => t.check && (!only.length || only.includes(t.id)));
 if (!tasks.length) {
@@ -168,7 +182,7 @@ for (const arm of arms) {
 	);
 }
 const failures = tasks.flatMap((t) =>
-	tasks.length && arms.flatMap((a) => results.get(t.id)!.get(a)!.filter((r) => r.frac < 1).map((r) => ({ t: t.id, ...r }))).filter(Boolean),
+	arms.flatMap((a) => results.get(t.id)!.get(a)!.filter((r) => r.frac < 1).map((r) => ({ t: t.id, ...r }))),
 );
 if (failures.length) {
 	console.log("\n## Failures");

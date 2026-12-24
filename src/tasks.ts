@@ -109,9 +109,6 @@ function folderTask(dir: string): Task {
 			rmrf(dst);
 			if (hasWs) cpSync(ws, dst, { recursive: true });
 			else mkdirp(dst);
-			// task.json (e.g. a declared tool_set) is a harness marker next to task.md, not a
-			// workspace file — copy it in so an extension running in the worker cwd can read it.
-			if (existsSync(join(dir, "task.json"))) cpSync(join(dir, "task.json"), join(dst, "task.json"));
 			return dst;
 		},
 		async sourceForEditors(dst) {

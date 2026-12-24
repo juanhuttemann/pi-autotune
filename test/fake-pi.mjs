@@ -42,6 +42,8 @@ if (prompt.includes("INVARIANT editor")) {
 	}
 } else if (prompt.includes("DOMAIN editor")) {
 	say("<notes>\nKEEP_BASE -> nothing domain-specific to add\n</notes>");
+} else if (prompt.includes("MECHANISM editor")) {
+	say("<notes>\nKEEP_BASE -> nothing here needed code\n</notes>");
 } else if (prompt.includes("COMPOSER")) {
 	const pool = join(ctx, "pool");
 	const first = readdirSync(pool)[0];

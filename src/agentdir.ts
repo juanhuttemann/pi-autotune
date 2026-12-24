@@ -1,8 +1,6 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, cpSync, unlinkSync, mkdirSync } from "node:fs";
-import { join, relative, resolve as resolvePath, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, cpSync, unlinkSync } from "node:fs";
+import { dirname, join, relative, resolve as resolvePath, sep } from "node:path";
 import type { Limiter } from "./proxy.ts";
-import { BASH_CAP_EXTENSION } from "./bashcap.ts";
-import { PROGRAMMABLE_EXTENSION } from "./programmable.ts";
 import { type Tree, writeTree } from "./tree.ts";
 import { mkdirp, rmrf, runProc, sha256, writeJson } from "./util.ts";
 
@@ -14,7 +12,7 @@ export const END = "<!-- pi-autotune:end -->";
 const SKIP = (name: string) =>
 	name === "sessions" || name === "auth.json" || name === STATE_DIR_NAME || /\.bak/.test(name) || name === ".DS_Store";
 
-async function cloneDir(src: string, dst: string, allowHardlinks: boolean): Promise<void> {
+export async function cloneDir(src: string, dst: string, allowHardlinks: boolean): Promise<void> {
 	// Copy-on-write when the filesystem supports it (btrfs, xfs, APFS): near-free and safe.
 	const attempts: Array<[string, string[]]> =
 		process.platform === "darwin"
@@ -27,6 +25,14 @@ async function cloneDir(src: string, dst: string, allowHardlinks: boolean): Prom
 		rmrf(dst);
 	}
 	cpSync(src, dst, { recursive: true, verbatimSymlinks: true });
+}
+
+/** The text inside our marked block in this agent dir's APPEND_SYSTEM.md, or null. */
+export function liveBlock(dir: string): string | null {
+	const ap = join(dir, "APPEND_SYSTEM.md");
+	if (!existsSync(ap)) return null;
+	const m = new RegExp(`${BEGIN}\\n?([\\s\\S]*?)\\n?${END}`).exec(readFileSync(ap, "utf8"));
+	return m ? m[1] : null;
 }
 
 /** Remove the overlay this tool installed earlier, so candidates replace it instead of stacking. */
@@ -47,6 +53,9 @@ export function stripOwned(dir: string, owned: Tree): void {
 		const m = /^skills\/([^/]+)\//.exec(rel);
 		if (m) skillDirs.add(m[1]);
 		else rmrf(join(dir, rel));
+		// extensions/<name>/ folders: drop the folder once nothing of the user's is left in it.
+		const parent = dirname(join(dir, rel));
+		if (/^extensions\/[^/]+\//.test(rel) && existsSync(parent) && !readdirSync(parent).length) rmrf(parent);
 	}
 	for (const s of skillDirs) rmrf(join(dir, "skills", s));
 }
@@ -106,30 +115,9 @@ export function routeModels(dir: string, runId: string, limiter: Limiter, extra:
 }
 
 /**
- * Drop the bash-timeout-cap extension into a worker agent dir so the harness
- * backstops the over-engineering spiral (a 300-600s self-imposed test eating the
- * whole run budget). Idempotent: overwrites any previous copy.
+ * The user's real pi + one overlay, for one worker run. Nothing else is added: whatever a run
+ * measures must be exactly what an install would give the user.
  */
-export function installBashCap(dst: string): void {
-	const dir = join(dst, "extensions");
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "bash-cap.ts"), BASH_CAP_EXTENSION);
-}
-
-/**
- * Drop the programmable-levers extension (validate tool + fuzz-block + tool_set)
- * into a worker agent dir. This is the "more than prompts and skills" layer: it
- * changes what the worker CAN do (a cheap validate tool), what it MAY do (fuzz-shaped
- * bash is blocked), and what it SEES (a narrowed tool set when a task declares one).
- * Idempotent: overwrites any previous copy.
- */
-export function installProgrammable(dst: string): void {
-	const dir = join(dst, "extensions");
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "programmable.ts"), PROGRAMMABLE_EXTENSION);
-}
-
-/** The user's real pi + one overlay, for one worker run. */
 export async function makeProbeAgent(
 	snap: string,
 	dst: string,
@@ -154,8 +142,6 @@ export async function makeProbeAgent(
 	if (existsSync(join(realDir, "auth.json"))) symlinkSync(join(realDir, "auth.json"), join(dst, "auth.json"));
 	absolutizeLocalPaths(dst, realDir);
 	applyOverlay(dst, overlay);
-	installBashCap(dst);
-	installProgrammable(dst);
 	route(dst);
 }
 

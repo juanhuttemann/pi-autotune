@@ -53,8 +53,29 @@ The library is how this improvement process learns across tasks. Use it, but cri
   against it; the agent then runs the script with its `bash` tool. Every file you reference
   must exist. Scripts need a shebang (`#!/usr/bin/env python3` or `#!/bin/sh`) and must
   only use the standard library. There is no harness variable of any kind.
-- `extensions/<name>.ts`: a pi extension (TypeScript hooks). Only for an invariant the agent
-  keeps ignoring despite guidance; it must never block valid completion.
+- `extensions/<name>.ts` (or `extensions/<name>/index.ts` with more `.ts` files beside it): a pi
+  extension, TypeScript that runs in the agent loop. It can add tools, change or block tool
+  calls, rewrite results, change what the model sees, and send the agent back before it
+  finishes. It costs no prompt text, except for the tools it adds. It must never block valid
+  work. When present, `context/pi/` has the API reference and working examples.
+- `extensions/<name>.check.json`: required with every extension. Scripted agent runs, played in
+  the real pi (offline, sandboxed) with a stand-in model that makes exactly the listed tool
+  calls and then says "Done.":
+
+  ```json
+  {"cases": [
+    {"name": "what it shows", "files": {"a.txt": "optional starting files"},
+     "steps": [{"tool": "bash", "input": {"command": "cat a.txt"}}],
+     "expect": {"contains": "text in the last tool result"}}
+  ]}
+  ```
+
+  `expect` takes any of: `is_error` (true/false: the last tool result is an error; a blocked
+  call is one), `contains`, `not_contains` (last tool result), `model_sees`, `model_not_sees`
+  (anywhere in what the model was sent: system prompt, tool descriptions, messages),
+  `continues` (true/false: the agent goes on after saying "Done."). `prompt` sets the request.
+  Every case is also run WITHOUT the extension. At least one must fail there, or nothing shows
+  that the extension does anything. A built-in case checks that ordinary work still succeeds.
 
 ## This overlay is INSTALLED into the user's pi for ALL future tasks
 

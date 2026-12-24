@@ -861,3 +861,91 @@ negative/null results before one positive one, and the positive one is
 recorded with its n, its mechanism (observable in the trajectory), and its
 limits (n=2, one task shape replicated on a second). That IS the Harness²
 discipline — evidence before code, null results reported, no overclaiming.
+
+## Round 10 — 2026-12-24
+
+Setup: Pi-Bolt 1.5.0 (Pi 1.10.0), worker = improver =
+`inference-loan/arc-inference/qwen4-35b-a3b-unlocked`. Job `job-2026-12-24T22-49-42`
+(t9, `--answer no`). Prompted by the user: the loop only ever wrote prompt text, although pi
+has tools, hooks, context control and an SDK.
+
+### Corrections to round 9
+
+1. **b27, ship-when-correct.** The drop in tool calls holds up: 14, 15, 16 calls against
+   17-66 over seven baseline runs. It did not save time or tokens, and scores were 4/4 in
+   both arms. "Efficiency" there means calls only.
+2. **b26 is not a second positive.** 7/7 against 6/7 at n=1, and an earlier baseline run
+   with the same check also scored 7/7. That is noise.
+3. **Addendum 12's and the b25 runs had an undocumented extra layer** (`src/programmable.ts`,
+   added to every worker in b03bbb2). Two of its three parts did not work: tool narrowing
+   called `ctx.session`, which does not exist, and `validate_solver` ignored its cases, so a
+   wrong solver got "ALL 1 CASES AS EXPECTED". The third read only the command line and so
+   missed `python3 fuzz_test.py`. Its tests grepped the source and passed.
+4. **b25 (unrecorded until now):** 10/10 in both arms, stopped after 3 of 4 runs.
+5. **The rule had been pasted into the live pi by hand.** `installed.json` did not know it, so
+   the bench arm `current` was empty and `/learn` references left it out. Removed, with a
+   backup.
+
+### Findings
+
+1. **The loop could not have produced working code.** Editors had no pi API reference, were
+   told to use extensions only as a last resort, and the validator accepted an extension
+   that does not parse.
+2. **Fix: a mechanism editor, and extensions tested as code.** Each ships a `.check.json`,
+   played in the real pi with a scripted model, with and without the extension
+   (`src/extcheck.ts`). The three round-9 defects are now regression tests.
+3. **Fix: arms are honest.** Workers get the user's pi plus one overlay. The bash cap is an
+   ordinary candidate, `review/overlays/bashcap`.
+4. **Fix: worker runs are sandboxed** (`src/sandbox.ts`), including the unattended loop.
+5. **End to end (t9):** the pipeline completed. The mechanism editor chose KEEP_BASE and
+   argued it well: nothing was wasted, repeated or left unfinished. Grades: ref 7/7, inv 6/7,
+   dom 7/7, final 6/7. The proposal (premise-audit skill plus a rule) is not better than
+   doing nothing, and was not applied.
+6. **Two flaws the first real use exposed, both fixed.** An editor that ran out of time was
+   recorded as "no change". And pi-memory's own model call after a run was counted as the
+   agent going on, which would have rejected every finish check on this machine.
+7. The provider was slow: t9's reference took 410 s against 124 s in the morning, all of it
+   model time. Do not compare times across batches.
+
+### Retro
+
+1. Surprised: a green test suite covered a layer that was two thirds dead.
+2. Predicted wrong: that the new editor would write something on t9. An easy task gives it
+   nothing to fix.
+3. Slower than needed: 40 minutes for a job on a task the baseline already solves.
+
+### Next
+
+- Give the mechanism editor runs that really struggled. b27 (timeouts, 50+ calls) is the only
+  one on record, and it is a bench task, so anything written from it needs a different task
+  as evidence.
+- Build ONE training task of that shape (correct early, then a long self-made verification
+  spiral), run `/learn` on it, and bench the result on b27 and two easy tasks for
+  regressions, at least 3 runs per arm.
+- Rounds can now run unattended: `node review/unattended.ts start`.
+
+### Round 10 addendum 1 — the first mechanism-editor trial on a struggling run (b27)
+
+Ran the mechanism editor against one recorded b27 baseline rollout (the 900s-timeout, 51-call
+run from addendum 11), the only struggling run on record. The editor (pi, same model, 1200s
+editor budget) **timed out with nothing written**: `context/harness/` stayed empty, the ledger
+row is `{"rc":"timeout","fellBack":false}`, and the round-10 timeout marker fired as designed
+("nothing was written, which is not evidence that nothing is needed").
+
+What its 153 bash calls did instead of writing (from events1.jsonl):
+- ~50 reading `context/pi/docs/extensions.md` and the worked example (the API reference it was told to use);
+- ~31 reading the rollout, deliverables and library index (the evidence);
+- 4 reaching OUTSIDE the sandbox into `/home/xh/pi-autotune/review/overlays/` for existing candidates —
+  the editor is not sandboxed, only the worker is, so it treated the repo as readable context.
+
+Reading: on a genuinely hard rollout the mechanism editor spends its whole budget on
+orientation and never commits to a mechanism. Two candidate causes, not yet separated:
+(i) the check-file format and the API surface are a lot to learn before writing anything,
+and the model keeps exploring instead of writing a first version; (ii) the prompt tells it to
+"start from the worked example" but gives no budget pressure, so there is nothing forcing an
+early commit. The honest next step is the standing Next: ONE training task of the spiral
+shape plus a bench of whatever the editor then writes — and watch whether a second trial on
+the same rollout still times out, which would point at (i) rather than a one-off.
+
+This is a negative result recorded, not a failure to hide: the loop's first real test of the
+mechanism editor on hard evidence shows it cannot yet produce code within its budget.
