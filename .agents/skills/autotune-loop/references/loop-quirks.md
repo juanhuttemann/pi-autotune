@@ -91,3 +91,27 @@ update this file when a round discovers a new quirk.
   etc.) — write plain messages.
 - Never claim an accuracy gain without bench numbers; never present a demo
   job as validation.
+## Round 9 operational quirks (2026-12-24)
+
+- **Worker/improver model refs must be registry-qualified `provider/id`.** A
+  model id that itself contains a slash (`arc-inference/qwen4-…` under provider
+  `inference-loan`) breaks `normalizeModelId`: it returns the id verbatim,
+  dropping the real provider, and `runPi` then splits at the first slash and
+  passes `--provider arc-inference` (unknown). Fixed in `src/index.ts`
+  resolveRole to store `${model.provider}/${model.id}`. Config pins repaired
+  to `inference-loan/arc-inference/qwen4-35b-a3b-unlocked`.
+- **Bench task workspaces are gitignored** (`review/bench/*/workspace/`). A
+  workspace that exists on disk but isn't committed still ships to the model —
+  and if you validate by copying a reference solution over the stub, RESTORE
+  the stub before calibrating (b27 shipped the full reference solution once).
+- **`review/bench.ts --keep`** preserves the job dir (`/tmp/pi-autotune-bench-*`)
+  for inspecting trajectories/grades; without it the temp dir is rmrf'd.
+- **Arm names must match overlay keys.** `--overlay efficiency=...` registers
+  the overlay under key `efficiency`; `--arms eff` then filters it out
+  silently (the arm just never runs). Use the same name for both.
+- **`pgrep -f bench.ts` matches your own shell command.** Check for actual
+  `node` processes, not the pattern, before concluding a run is stuck.
+- **The ship-when-correct APPEND_SYSTEM rule is installed** in
+  `~/.pi/agent/APPEND_SYSTEM.md` (marked block). It is the round-9 standing
+  improvement: replicated positive signal on b27 (n=2) and positive on b26.
+  Source overlay: `review/overlays/shipwhen/overlay.json`.
