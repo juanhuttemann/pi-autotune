@@ -13,7 +13,7 @@
 //
 // Exit codes: 0 job finished, 2 job failed, 3 usage/transport error.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +26,10 @@ const opt = (name, dflt) => {
 	return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
 };
 const improver = opt("--improver", null);
+// Runs MUST use the calibrated inference-loan Qwen model. settings.json pins it
+// as defaultProvider/defaultModel; we also write an autotune config so worker
+// and improver are pinned explicitly for unattended runs.
+const CALIBRATED_MODEL = "inference-loan/arc-inference/qwen4-35b-a3b-unlocked";
 const answer = opt("--answer", "yes"); // what to answer the final Apply prompt with
 const verifyDir = opt("--verify", null);
 const runs = opt("--runs", null);
@@ -33,6 +37,22 @@ const yes = argv.includes("--yes");
 const sessionFile = opt("--session", null);
 const repo = process.env.PI_AUTOTUNE_REPO || resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const agentDir = process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
+// Pin worker+improver to the calibrated model for unattended runs so a job can
+// never silently use a different model (settings.json also defaults to it).
+if (!opt("--no-pin")) {
+	const cfgDir = join(agentDir, "pi-autotune");
+	const cfgPath = join(cfgDir, "config.json");
+	try {
+		const cur = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, "utf8")) : {};
+		if (cur.worker !== CALIBRATED_MODEL || cur.improver !== CALIBRATED_MODEL) {
+			mkdirSync(cfgDir, { recursive: true });
+			writeFileSync(cfgPath, JSON.stringify({ ...cur, worker: CALIBRATED_MODEL, improver: CALIBRATED_MODEL }, null, "\t") + "\n");
+			console.error(`driver: pinned config worker/improver to ${CALIBRATED_MODEL}`);
+		}
+	} catch (e) {
+		console.error(`driver: config pin failed: ${e.message}`);
+	}
+}
 const idleMs = Number(opt("--idle-ms", 30 * 60 * 1000)); // no output for this long => give up
 
 if (!taskdir || !logfile || (!sessionFile && !existsSync(join(resolve(taskdir), "task.md"))) || (sessionFile && !existsSync(resolve(sessionFile)))) {

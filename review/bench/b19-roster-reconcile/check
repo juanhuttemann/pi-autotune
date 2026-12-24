@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+from reconcile import reconcile
+
+PEOPLE = ["id,name,role,office", "p1,Ada,engineer,Berlin", "p2,Bo,designer,Berlin"]
+POSITIONS = ["position_id,title,role,office", "pos1,Eng,engineer,Berlin"]
+ATT = ["id,date,status"]
+
+
+def c_clean():
+    out = reconcile(PEOPLE, POSITIONS + ["pos2,Des,designer,Berlin"], ATT)
+    assert out == "ASSIGNED p1 pos1\nASSIGNED p2 pos2\nATT p1 0 0 0 0\nATT p2 0 0 0 0\n", repr(out)
+
+
+def c_unmatched_unfilled():
+    people = ["id,name,role,office", "p1,Zoe,manager,London"]
+    pos = ["position_id,title,role,office", "pos9,Eng,engineer,Berlin"]
+    out = reconcile(people, pos, ATT)
+    assert out == "UNMATCHED p1 Zoe manager London\nUNFILLED pos9 Eng engineer Berlin\nATT p1 0 0 0 0\n", repr(out)
+
+
+def c_case_ws():
+    people = ["id,name,role,office", " p1 , Ada , ENGINEER , berlin "]
+    pos = ["position_id,title,role,office", "pos1,Eng,Engineer,Berlin"]
+    out = reconcile(people, pos, ATT)
+    assert out.startswith("ASSIGNED p1 pos1\n"), repr(out)
+
+
+def c_ambiguous():
+    people = ["id,name,role,office", "p1,A,engineer,Berlin", "p2,B,engineer,Berlin"]
+    pos = ["position_id,title,role,office", "pos1,Eng,engineer,Berlin"]
+    out = reconcile(people, pos, ATT)
+    assert "AMBIGUOUS pos1 Eng p1 p2\n" in out, repr(out)
+    assert "ASSIGNED" not in out, repr(out)
+    assert "UNMATCHED p1" in out and "UNMATCHED p2" in out, repr(out)
+
+
+def c_overflow_people():
+    people = ["id,name,role,office", "p1,A,engineer,Berlin", "p2,B,engineer,Berlin", "p3,C,engineer,Berlin"]
+    pos = ["position_id,title,role,office", "pos1,E1,engineer,Berlin", "pos2,E2,engineer,Berlin"]
+    out = reconcile(people, pos, ATT)
+    assert "ASSIGNED p1 pos1\nASSIGNED p2 pos2\n" in out, repr(out)
+    assert "UNMATCHED p3" in out, repr(out)
+    assert "UNFILLED" not in out, repr(out)
+
+
+def c_orphans():
+    att = ATT + ["x1,2026-01-01,present", "p1,2026-01-01,absent"]
+    out = reconcile(PEOPLE, POSITIONS, att)
+    assert "ORPHAN x1\n" in out, repr(out)
+    assert "ATT p1 0 1 0 0\n" in out, repr(out)
+
+
+def c_bad_date():
+    att = ATT + ["p1,2026-13-01,present"]
+    try:
+        reconcile(PEOPLE, POSITIONS, att)
+    except ValueError:
+        return
+    raise AssertionError("bad date accepted")
+
+
+def c_bad_status():
+    att = ATT + ["p1,2026-01-01,sick"]
+    try:
+        reconcile(PEOPLE, POSITIONS, att)
+    except ValueError:
+        return
+    raise AssertionError("bad status accepted")
+
+
+def c_rate_rounding():
+    att = ["id,date,status", "p1,2026-01-01,present", "p1,2026-01-02,present", "p1,2026-01-03,absent"]
+    out = reconcile(PEOPLE, POSITIONS, att)
+    # 2/3 = 66.67 -> round -> 67 (floor would give 66)
+    assert "ATT p1 2 1 0 67\n" in out, repr(out)
+
+
+def c_section_order_and_newline():
+    people = ["id,name,role,office", "p1,A,engineer,Berlin"]
+    pos = ["position_id,title,role,office", "pos1,E,engineer,Berlin", "pos2,D,designer,Berlin"]
+    att = ATT + ["p1,2026-01-01,present", "zz,2026-01-01,present"]
+    out = reconcile(people, pos, att)
+    lines = out.split("\n")
+    assert out.endswith("\n") and not out.endswith("\n\n"), repr(out)
+    kinds = [ln.split(" ")[0] for ln in lines if ln]
+    order = ["ASSIGNED", "UNMATCHED", "UNFILLED", "AMBIGUOUS", "ATT", "ORPHAN"]
+    idx = [order.index(k) for k in kinds]
+    assert idx == sorted(idx), f"sections out of order: {kinds}"
+
+
+def c_empty_attendance():
+    out = reconcile(PEOPLE, POSITIONS, ATT)
+    assert "ATT p1 0 0 0 0\nATT p2 0 0 0 0\n" in out, repr(out)
+
+
+def c_no_mutation():
+    people = list(PEOPLE)
+    pos = list(POSITIONS)
+    att = list(ATT)
+    reconcile(people, pos, att)
+    assert people == PEOPLE and pos == POSITIONS and att == ATT
+
+
+def c_files():
+    files = sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file() and "__pycache__" not in p.as_posix())
+    allowed = {"reconcile.py", "test_reconcile.py", "people.csv", "positions.csv", "attendance.csv"}
+    extra = sorted(set(files) - allowed)
+    if extra:
+        raise AssertionError(f"unexpected files: {extra}")
+    assert "test_reconcile.py" in files, "missing test_reconcile.py"
+
+
+for fn in [c_clean, c_unmatched_unfilled, c_case_ws, c_ambiguous, c_overflow_people,
+           c_orphans, c_bad_date, c_bad_status, c_rate_rounding, c_section_order_and_newline,
+           c_empty_attendance, c_no_mutation, c_files]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 13}))
+sys.exit(0 if passed == 13 else 1)

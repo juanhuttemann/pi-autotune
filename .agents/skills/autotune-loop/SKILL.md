@@ -45,6 +45,15 @@ repo's library, and every round must read it before acting.
 6. **No silent regressions.** After any src/ change: `npm test && npm run
    typecheck` green, and a clean end-to-end job proves the pipeline still
    works. Both, not either.
+7. **Runs go through pi with the calibrated model, always.** Every job and
+   bench run must use `pi --provider inference-loan --model
+   arc-inference/qwen4-35b-a3b-unlocked`. This is pinned three ways: the
+   driver writes it into `~/.pi/agent/pi-autotune/config.json` (worker +
+   improver) before spawning, `settings.json` defaults to it, and bench.ts
+   defaults `--model` to it and warns if a configured model differs. Before
+   any long run, verify: `pi -p 'Reply OK' --mode json --provider
+   inference-loan --model arc-inference/qwen4-35b-a3b-unlocked` returns OK.
+   Never report a result whose run model you did not confirm.
 
 ## Round procedure
 

@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+from reduce import reduce_events
+
+
+def ev(ts, svc, kind, msg=""):
+    return json.dumps({"ts": ts, "svc": svc, "kind": kind, "msg": msg})
+
+
+def c_basic_order():
+    lines = [
+        ev("2026-01-01T00:02:00Z", "b", "start"),
+        ev("2026-01-01T00:01:00Z", "a", "start"),
+    ]
+    out = reduce_events(lines)
+    # anomalies/downtime/malformed empty -> only summary
+    assert out == "SUMMARY services=2 events=2 malformed=0 anomalies=0\n", repr(out)
+
+
+def c_redundant():
+    lines = [
+        ev("2026-01-01T00:00:00Z", "a", "start"),
+        ev("2026-01-01T00:01:00Z", "a", "start"),
+        ev("2026-01-01T00:02:00Z", "a", "stop"),
+        ev("2026-01-01T00:03:00Z", "a", "stop"),
+    ]
+    out = reduce_events(lines)
+    assert "REDUNDANT_START 2026-01-01T00:01:00Z a\n" in out, repr(out)
+    assert "REDUNDANT_STOP 2026-01-01T00:03:00Z a\n" in out, repr(out)
+    assert "anomalies=2" in out, repr(out)
+
+
+def c_error_msg():
+    lines = [ev("2026-01-01T00:00:00Z", "a", "error", "boom"), ev("2026-01-01T00:01:00Z", "a", "error", "")]
+    out = reduce_events(lines)
+    assert "ERROR 2026-01-01T00:00:00Z a boom\n" in out, repr(out)
+    assert "ERROR 2026-01-01T00:01:00Z a\n" in out, repr(out)  # empty msg -> no trailing space
+
+
+def c_downtime():
+    lines = [
+        ev("2026-01-01T00:00:00Z", "a", "start"),
+        ev("2026-01-01T00:01:00Z", "a", "stop"),
+        ev("2026-01-01T00:04:00Z", "a", "start"),
+    ]
+    out = reduce_events(lines)
+    assert "DOWNTIME a 180\n" in out, repr(out)
+
+
+def c_downtime_open_at_end():
+    # stopped at last event: counts to last event time
+    lines = [
+        ev("2026-01-01T00:00:00Z", "a", "start"),
+        ev("2026-01-01T00:01:00Z", "a", "stop"),
+    ]
+    out = reduce_events(lines)
+    assert "DOWNTIME a 0\n" not in out, repr(out)  # 0s window -> no line
+
+
+def c_first_event_start_no_downtime():
+    lines = [ev("2026-01-01T00:00:00Z", "a", "start"), ev("2026-01-01T00:05:00Z", "a", "note")]
+    out = reduce_events(lines)
+    assert "DOWNTIME" not in out, repr(out)
+
+
+def c_malformed_badjson():
+    out = reduce_events(["not json"])
+    assert "MALFORMED 1 bad-json\n" in out, repr(out)
+
+
+def c_malformed_missing():
+    out = reduce_events([json.dumps({"ts": "2026-01-01T00:00:00Z", "svc": "a", "kind": "start"})])
+    assert "MALFORMED 1 missing-field\n" in out, repr(out)
+
+
+def c_malformed_extra():
+    out = reduce_events([json.dumps({"ts": "2026-01-01T00:00:00Z", "svc": "a", "kind": "start", "msg": "", "x": 1})])
+    assert "MALFORMED 1 extra-field\n" in out, repr(out)
+
+
+def c_malformed_badts():
+    out = reduce_events([ev("2026-01-01 00:00:00Z", "a", "start")])
+    assert "MALFORMED 1 bad-ts\n" in out, repr(out)
+
+
+def c_malformed_badkind():
+    out = reduce_events([ev("2026-01-01T00:00:00Z", "a", "ping")])
+    assert "MALFORMED 1 bad-kind\n" in out, repr(out)
+
+
+def c_tie_break():
+    # same ts: sorted by svc then line order. a's start (line 2) must come
+    # before a's stop (line 3); if tie-break is wrong, stop precedes start and
+    # the service ends running with no downtime, and anomaly order changes.
+    lines = [
+        ev("2026-01-01T00:00:00Z", "b", "start"),
+        ev("2026-01-01T00:00:00Z", "a", "start"),
+        ev("2026-01-01T00:00:00Z", "a", "stop"),
+    ]
+    out = reduce_events(lines)
+    # correct order: a start -> a stop (downtime window 0s, no line); b start.
+    # Wrong tie-break (stop before start) would leave a running and produce
+    # no REDUNDANT/ERROR either, but a is then 'running' at end -> no downtime.
+    # Distinguish via a case where order is observable:
+    lines2 = [
+        ev("2026-01-01T00:00:00Z", "a", "stop"),   # line 1: stop while stopped -> REDUNDANT_STOP
+        ev("2026-01-01T00:00:00Z", "a", "start"),   # line 2: start
+    ]
+    out2 = reduce_events(lines2)
+    assert "REDUNDANT_STOP 2026-01-01T00:00:00Z a\n" in out2, repr(out2)
+    # with correct stable order, stop is processed first (redundant), then start.
+    # With wrong order (start first), no redundant stop would be recorded.
+    assert "anomalies=1" in out2, repr(out2)
+
+
+def c_layout_and_summary():
+    lines = [
+        ev("2026-01-01T00:00:00Z", "a", "start"),
+        ev("2026-01-01T00:01:00Z", "a", "error", "x"),
+        "bad",
+    ]
+    out = reduce_events(lines)
+    assert out.endswith("\n") and not out.endswith("\n\n"), repr(out)
+    kinds = [ln.split(" ")[0] for ln in out.split("\n") if ln]
+    order = ["ERROR", "REDUNDANT_START", "REDUNDANT_STOP", "DOWNTIME", "MALFORMED", "SUMMARY"]
+    idx = [order.index(k) for k in kinds]
+    assert idx == sorted(idx), f"sections out of order: {kinds}"
+    assert kinds[-1] == "SUMMARY"
+
+
+def c_empty():
+    out = reduce_events([])
+    assert out == "SUMMARY services=0 events=0 malformed=0 anomalies=0\n", repr(out)
+
+
+def c_blank_lines_ignored():
+    out = reduce_events(["", "   ", ev("2026-01-01T00:00:00Z", "a", "start"), ""])
+    assert "SUMMARY services=1 events=1" in out, repr(out)
+
+
+def c_no_mutation():
+    lines = [ev("2026-01-01T00:00:00Z", "a", "start")]
+    cp = list(lines)
+    reduce_events(lines)
+    assert lines == cp
+
+
+for fn in [c_basic_order, c_redundant, c_error_msg, c_downtime, c_downtime_open_at_end,
+           c_first_event_start_no_downtime, c_malformed_badjson, c_malformed_missing,
+           c_malformed_extra, c_malformed_badts, c_malformed_badkind, c_tie_break,
+           c_layout_and_summary, c_empty, c_blank_lines_ignored, c_no_mutation]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 16}))
+sys.exit(0 if passed == 16 else 1)

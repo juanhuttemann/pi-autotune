@@ -36,7 +36,13 @@ const only = (opt("--only", "") ?? "").split(",").filter(Boolean);
 const agentDir = process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
 const real: Paths = { agentDir, state: join(agentDir, "pi-autotune"), work: join(homedir(), ".cache", "pi-autotune") };
 const config = { ...loadConfig(real), piCommand: [opt("--pi", "pi") ?? "pi"] };
-const model = opt("--model") ?? config.worker ?? config.improver;
+// Runs MUST go through pi with the inference-loan Qwen model unless explicitly
+// overridden — that is the calibrated worker for this repo's reviews.
+const DEFAULT_MODEL = "inference-loan/arc-inference/qwen4-35b-a3b-unlocked";
+const model = opt("--model") ?? config.worker ?? config.improver ?? DEFAULT_MODEL;
+if (model !== DEFAULT_MODEL && !opt("--model")) {
+	console.error(`note: using configured model ${model} (not the calibrated default ${DEFAULT_MODEL}); pass --model ${DEFAULT_MODEL} to override`);
+}
 if (!model || !model.includes("/")) {
 	console.error("need --model provider/id or config.worker/improver");
 	process.exit(2);

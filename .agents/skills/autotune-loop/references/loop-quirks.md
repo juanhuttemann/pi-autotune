@@ -15,8 +15,15 @@ update this file when a round discovers a new quirk.
 - Model ids: pi session files store `message.model` as `provider/id`
   already; don't rebuild `${provider}/${model}` (round 1's doubled-id bug).
   `--improver` takes `provider/model`.
-- Worker+improver default in reviews: `arc-inference/qwen4-35b-a3b-unlocked`
-  (cloud). Confirm it still exists / is reachable before a long run.
+- Worker+improver default: **`inference-loan/arc-inference/qwen4-35b-a3b-unlocked`**
+  (cloud). This is mandatory for every run — the driver pins it into
+  `~/.pi/agent/pi-autotune/config.json` (worker+improver) before spawning,
+  `settings.json` defaults to it, and bench.ts defaults `--model` to it.
+  Verify before long runs: `pi -p 'Reply OK' --mode json --provider
+  inference-loan --model arc-inference/qwen4-35b-a3b-unlocked` → OK.
+- Do NOT run the driver with no arguments to "test" it — it spawns a real
+  pi job and blocks. Use `--no-pin` plus a real taskdir, or test the pin by
+  reading `~/.pi/agent/pi-autotune/config.json` after one real run.
 - Jobs write to `~/.cache/pi-autotune/job-<stamp>/`; state and reports to
   `~/.pi/agent/pi-autotune/` (library, ledger, reports, backups,
   installed.json). None of these exist until the first job — create nothing

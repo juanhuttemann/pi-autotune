@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+from statecheck import validate, apply_overlays
+
+SCHEMA = {
+    "type": "object",
+    "required": ["name", "port"],
+    "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 8, "pattern": "^[a-z]+$"},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "tags": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "mode": {"type": "string", "enum": ["fast", "slow"]},
+    },
+}
+
+
+def c_valid():
+    assert validate({"name": "abc", "port": 80, "tags": ["x"], "mode": "fast"}, SCHEMA) == []
+
+
+def c_missing_required():
+    errs = validate({"port": 80}, SCHEMA)
+    assert errs == ["missing: name"], repr(errs)
+
+
+def c_type_error():
+    errs = validate({"name": "abc", "port": "80"}, SCHEMA)
+    assert errs == ["port: expected integer, got string"], repr(errs)
+
+
+def c_int_vs_number():
+    # integer passes number; float fails integer
+    s = {"type": "object", "required": [], "properties": {"n": {"type": "number"}}}
+    assert validate({"n": 2}, s) == []
+    s2 = {"type": "object", "required": [], "properties": {"n": {"type": "integer"}}}
+    assert validate({"n": 1.5}, s2) == ["n: expected integer, got number"], repr(validate({"n": 1.5}, s2))
+
+
+def c_enum():
+    errs = validate({"name": "abc", "port": 1, "mode": "medium"}, SCHEMA)
+    assert errs == ["mode: not in enum"], repr(errs)
+
+
+def c_range():
+    errs = validate({"name": "abc", "port": 0}, SCHEMA)
+    assert errs == ["port: out of range [1, 65535]"], repr(errs)
+
+
+def c_length():
+    errs = validate({"name": "abcdefghi", "port": 1}, SCHEMA)
+    assert errs == ["name: length 9 out of [1, 8]"], repr(errs)
+
+
+def c_pattern():
+    errs = validate({"name": "AbC", "port": 1}, SCHEMA)
+    assert errs == ["name: does not match pattern"], repr(errs)
+
+
+def c_array_element():
+    errs = validate({"name": "abc", "port": 1, "tags": ["ok", ""]}, SCHEMA)
+    assert errs == ["tags[1]: length 0 out of [1, inf]"], repr(errs)
+
+
+def c_array_first_only():
+    errs = validate({"name": "abc", "port": 1, "tags": ["", ""]}, SCHEMA)
+    assert len(errs) == 1 and errs[0].startswith("tags[0]"), repr(errs)
+
+
+def c_declaration_order():
+    s = {"type": "object", "required": [], "properties": {"z": {"type": "string"}, "a": {"type": "string"}}}
+    errs = validate({"z": 1, "a": 2}, s)
+    assert errs == ["z: expected string, got integer", "a: expected string, got integer"], repr(errs)
+
+
+def c_unknown_prop():
+    errs = validate({"name": "abc", "port": 1, "zzz": 5}, SCHEMA)
+    assert errs == ["zzz: unknown property"], repr(errs)
+
+
+def c_first_rule_wins():
+    # type error suppresses enum/range for the same property
+    s = {"type": "object", "required": [], "properties": {"m": {"type": "string", "enum": ["a"]}}}
+    errs = validate({"m": 5}, s)
+    assert errs == ["m: expected string, got integer"], repr(errs)
+
+
+def c_overlay_order():
+    cfg = {"a": 1, "b": 2}
+    out = apply_overlays(cfg, [{"set": {"a": 9}}, {"set": {"a": 10, "c": 3}}, {"unset": ["b"]}])
+    assert out == {"a": 10, "c": 3}, repr(out)
+
+
+def c_overlay_replace_not_merge():
+    cfg = {"d": {"x": 1, "y": 2}}
+    out = apply_overlays(cfg, [{"set": {"d": {"z": 3}}}])
+    assert out == {"d": {"z": 3}}, repr(out)
+
+
+def c_overlay_unset_missing_ignored():
+    out = apply_overlays({"a": 1}, [{"unset": ["nope"]}])
+    assert out == {"a": 1}, repr(out)
+
+
+def c_no_mutation():
+    cfg = {"a": 1}
+    cp = dict(cfg)
+    apply_overlays(cfg, [{"set": {"b": 2}}, {"unset": ["a"]}])
+    assert cfg == cp
+    sc = json.loads(json.dumps(SCHEMA))
+    validate({"name": "abc", "port": 1}, sc)
+    assert sc == SCHEMA
+
+
+def c_files():
+    files = sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file() and "__pycache__" not in p.as_posix())
+    allowed = {"statecheck.py", "test_statecheck.py", "config.schema.json"}
+    extra = sorted(set(files) - allowed)
+    if extra:
+        raise AssertionError(f"unexpected files: {extra}")
+    assert "test_statecheck.py" in files, "missing test_statecheck.py"
+
+
+for fn in [c_valid, c_missing_required, c_type_error, c_int_vs_number, c_enum, c_range,
+           c_length, c_pattern, c_array_element, c_array_first_only, c_declaration_order,
+           c_unknown_prop, c_first_rule_wins, c_overlay_order, c_overlay_replace_not_merge,
+           c_overlay_unset_missing_ignored, c_no_mutation, c_files]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 18}))
+sys.exit(0 if passed == 18 else 1)
