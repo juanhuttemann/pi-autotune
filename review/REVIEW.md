@@ -512,3 +512,48 @@ assertions from the spec and delete premise-bearing structure" is testable
 here, with a 43-point gap to close. Next: run /learn on b26-shaped work to
 generate candidates, then A/B baseline vs candidate on b26 (and a couple of
 other tasks to check for regressions).
+
+### Round 9 addendum 4 — first real /learn cycle on the struggle task (job18/job19)
+
+job18 (t9 = b26-shaped premise-trap task) exposed a real product bug: the
+child reference run died with `Unknown provider "arc-inference"`. Root cause:
+`resolveRole` stored `normalizeModelId(provider, id)`, which returns an
+id-containing-a-slash VERBATIM — dropping the real provider
+(`inference-loan`) and keeping the id's own prefix (`arc-inference/...`);
+runPi then split at the first slash and passed `--provider arc-inference`.
+Fixed by storing the registry-qualified `provider/id` (commit b6d848c, with a
+regression test that pins exactly this shape). Config pin repaired to the
+qualified form.
+
+job19 (same task, fixed): full pipeline ran — reference 4/7, inv probe 4/7,
+dom probe 5/7, composed final 4/7; library entry t9 created; proposal =
+APPEND_SYSTEM rule + `skills/premise-audit/SKILL.md`, apply declined
+(--answer no), real config untouched. The proposal is genuinely good:
+"classify first which side is wrong; the request's stated behaviour outranks
+comments and code; new tests must discriminate, not merely pass."
+
+**But the composed harness did NOT beat the reference on the task** (4/7 vs
+4/7). Inspection of final1's deliverable shows why: the model *did* discover
+the wrong premise and wrote an excellent REPORT.md, but its solution kept
+`discount_pct` (redefined as order-value based) and its test suite imports
+`discount_pct` — so the check's "tests must pass against an independent
+reference implementation" probe fails on ImportError, and the
+"no discount_pct(customer) tier function" probe fails on a substring match
+against the REPORT.md prose. Two of the three failures are CHECK artifacts
+(the check is too literal about API shape and greps all files); the third
+(no half-up case) is a real gap the model left.
+
+Lessons:
+1. The premise-discovery behaviour WORKS under /learn (the report names the
+   premise and the contradicting evidence — exactly what the task asks).
+2. The check over-specifies: a harness improvement should not be penalised
+   for a legal API redesign (redefining discount_pct(order_value)). The
+   "tests assert required behaviour" probe should import only the functions
+   the task REQUIRES (base_cost, total_cost), not optional ones.
+3. The check must grep only code files for the premise function, not REPORT.md.
+4. /learn on this task class is now a real A/B target: fix the check, then
+   baseline vs installed-overlay comparison becomes meaningful.
+
+Next: fix the b26/t9 check (probe imports base_cost+total_cost only; premise
+grep scoped to *.py excluding REPORT.md), re-validate reference/broken
+variants, then run the A/B: baseline vs the job19 proposal overlay on t9/b26.
