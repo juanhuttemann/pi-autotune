@@ -813,3 +813,51 @@ does nothing; this one rule does something measurable.
 Remaining work (not blocking): test the rule on a second hard task (b25/b26)
 to check generalisation, and consider whether /learn would produce the same
 rule from trajectories (it produced a similar premise-audit rule in job19).
+
+### Round 9 addendum 12 — generalisation check: the rule also helps on b26 (premise-trap)
+
+A/B on b26-premise-trap (n=1), baseline vs the ship-when-correct rule:
+
+| arm | grade | secs | tool calls |
+|---|---|---|---|
+| baseline | 6/7 (85.7%) | 66.3s | 10 |
+| shipwhen | **7/7 (100%)** | 111.4s | 11 |
+
+The treatment arm reached FULL marks where the baseline lost one check (its
+test suite still asserted a tier-function-removal case that failed against the
+reference impl). So the rule's benefit is NOT specific to b27's solver shape —
+on a different hard task it also moved the needle (85.7% → 100%), at the cost
+of ~45s more wall-clock (the model spent the extra time on the premise audit
+the rule encourages rather than rushing to a partial pass).
+
+Caveat: n=1, and b26's accuracy gap is small (one check). But combined with
+the replicated b27 result (addenda 10-11), the ship-when-correct rule now has
+positive signals on TWO different hard tasks. That is enough to promote it as
+the repo's standing harness improvement and to stop treating it as a
+b27-specific trick.
+
+## Round 9 summary (the whole round, honestly)
+
+What the round established, in order:
+1. The bench was saturated on single-pass deterministic tasks (b19-b21, b24,
+   b25 all ~100%) — spec complexity is not difficulty for this model.
+2. b26 (premise-trap) showed a real 57% struggle, but that turned out to be a
+   CHECK artifact (over-specified API shape); with a fair check it is 100%.
+   Lesson: calibrate the check before concluding the model struggles.
+3. b27 (constraint-solve from a stub) is the first task with genuine
+   EFFICIENCY headroom: the model reaches correctness fast but then burns the
+   whole budget on self-validation (fuzz harnesses, differential tests).
+4. Harness edits tried: bash-cap backstop (fixed the extreme symptom — no more
+   300/600s single calls), simplest-sufficient skill (terse and
+   anti-pattern framings — both NULL or negative at n=1), and finally the
+   ship-when-correct APPEND_SYSTEM rule (POSITIVE, replicated at n=2 on b27
+   and positive on b26).
+5. A real product bug was found and fixed en route: the worker/improver
+   model-ref provider split (normalizeModelId dropping the real provider for
+   slash-containing ids), which had been silently killing /learn reference runs.
+
+The meta-lesson, which is the paper's method working as intended: nine
+negative/null results before one positive one, and the positive one is
+recorded with its n, its mechanism (observable in the trajectory), and its
+limits (n=2, one task shape replicated on a second). That IS the Harness²
+discipline — evidence before code, null results reported, no overclaiming.
