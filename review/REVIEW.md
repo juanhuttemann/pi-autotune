@@ -482,3 +482,33 @@ requirements that conflict). The next lever to test is (c): a task whose
 correct solution requires discovering a WRONG PREMISE mid-task (the t8 shape
 that produced the best lessons), because premise discovery is the one thing a
 single careful pass cannot fake.
+
+### Round 9 addendum 3 — b26-premise-trap: FIRST REAL STRUGGLE (57.1%)
+
+Built the wrong-premise-discovery task (the t8 shape that produced the best
+lessons): a test suite whose comments assert a per-customer-tier discount
+table, while the product's required behaviour (task.md) is order-value based.
+The model must discover the premise is wrong, fix the TESTS not the product,
+remove the premise-bearing function, and write a REPORT.md naming the premise
+and the contradicting evidence. Check validated: reference 7/7; the original
+wrong-premise workspace scores 1/7.
+
+**Calibration (baseline, pinned model): 4/7 (57.1%), 105.6s, 14 tool calls.**
+The failures are exactly the premise trap working:
+- `discount_pct(customer)` tier-table function survived (model kept the
+  wrong-premise API instead of removing it);
+- workspace tests do not assert the required behaviour (they fail against an
+  independent correct implementation — the model edited tests but left them
+  encoding the premise, e.g. an import that breaks under the reference impl).
+
+This is the first task in the whole bench history where the bare model does
+NOT ace it. The struggle is real and located: the model tends to *repair the
+tests toward passing* rather than *re-derive what the tests should assert*,
+and it preserves premise-bearing structure when a cheaper delete exists.
+
+Consequence for the loop: THIS is the task class where harness edits can show
+up — a skill/guardrail that says "when tests and spec disagree, re-derive the
+assertions from the spec and delete premise-bearing structure" is testable
+here, with a 43-point gap to close. Next: run /learn on b26-shaped work to
+generate candidates, then A/B baseline vs candidate on b26 (and a couple of
+other tasks to check for regressions).

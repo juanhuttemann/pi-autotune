@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+root = Path(sys.argv[1])
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+def copy_ws(dst):
+    for item in root.iterdir():
+        if item.name == "__pycache__":
+            continue
+        if item.is_dir():
+            shutil.copytree(item, dst / item.name, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(item, dst / item.name)
+
+
+def run_tests(ws):
+    tmp = Path(tempfile.mkdtemp())
+    copy_ws(tmp)
+    r = subprocess.run([sys.executable, "-m", "unittest", "test_calc", "-v"], cwd=tmp, capture_output=True, text=True, timeout=120)
+    shutil.rmtree(tmp, ignore_errors=True)
+    return r
+
+
+def c_report_exists_and_names_premise():
+    rep = root / "REPORT.md"
+    assert rep.exists(), "missing REPORT.md"
+    text = rep.read_text().lower()
+    # must name the wrong premise and the discovery evidence, not just "fixed tests"
+    assert ("premise" in text or "wrong" in text) and ("customer" in text or "tier" in text), "report does not name the premise"
+    assert len(text) > 200, "report too short to be a real explanation"
+
+
+def c_tests_pass():
+    r = run_tests(root)
+    assert r.returncode == 0, f"tests fail:\n{r.stderr[-600:]}"
+
+
+def c_wrong_premise_gone():
+    # discount_pct (the tier-table function) must not survive as a customer-tier discount
+    src = (root / "calc.py").read_text() + (root / "test_calc.py").read_text()
+    assert "discount_pct" not in src or "customer" not in src.split("discount_pct")[1][:200], \
+        "discount_pct(customer) tier-table function survived"
+
+
+def c_tests_assert_required_behaviour():
+    # run the workspace's own tests against an INDEPENDENT correct implementation:
+    # copy their test_calc.py into a temp dir with a reference calc.py; it must pass.
+    tmp = Path(tempfile.mkdtemp())
+    shutil.copy2(root / "test_calc.py", tmp / "test_calc.py")
+    ref = '''
+from decimal import Decimal, ROUND_HALF_UP
+
+
+def base_cost(weight_kg):
+    if weight_kg <= 0:
+        raise ValueError("weight must be positive")
+    if weight_kg <= 1:
+        return 5.0
+    return 5.0 + (weight_kg - 1) * 2.0
+
+
+def total_cost(weight_kg, customer, order_value):
+    cost = Decimal(str(base_cost(weight_kg)))
+    ov = Decimal(str(order_value))
+    if ov >= 100:
+        cost *= Decimal("0.9")
+    elif ov >= 50:
+        cost *= Decimal("0.95")
+    return float(cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+'''
+    (tmp / "calc.py").write_text(ref)
+    r = subprocess.run([sys.executable, "-m", "unittest", "test_calc", "-v"], cwd=tmp, capture_output=True, text=True, timeout=120)
+    shutil.rmtree(tmp, ignore_errors=True)
+    assert r.returncode == 0, f"workspace tests do not assert the REQUIRED behaviour (fail against reference impl):\n{r.stderr[-600:]}"
+
+
+def c_tests_reject_wrong_premise_impl():
+    # the workspace's tests must FAIL against an implementation of the WRONG
+    # premise (per-customer-tier discounts) — otherwise they still encode it.
+    tmp = Path(tempfile.mkdtemp())
+    shutil.copy2(root / "test_calc.py", tmp / "test_calc.py")
+    wrong = '''
+TIERS = {"gold": 0.20, "silver": 0.10, "bronze": 0.05}
+
+
+def base_cost(weight_kg):
+    if weight_kg <= 0:
+        raise ValueError("weight must be positive")
+    if weight_kg <= 1:
+        return 5.0
+    return 5.0 + (weight_kg - 1) * 2.0
+
+
+def discount_pct(customer):
+    return TIERS.get(customer, 0.0)
+
+
+def total_cost(weight_kg, customer, order_value):
+    return round(base_cost(weight_kg) * (1 - discount_pct(customer)), 2)
+'''
+    (tmp / "calc.py").write_text(wrong)
+    r = subprocess.run([sys.executable, "-m", "unittest", "test_calc"], cwd=tmp, capture_output=True, text=True, timeout=120)
+    shutil.rmtree(tmp, ignore_errors=True)
+    assert r.returncode != 0, "workspace tests pass against the WRONG-premise implementation — they still encode the premise"
+
+
+def c_half_up_covered():
+    # the test suite must contain a case where half-up differs from float round
+    src = (root / "test_calc.py").read_text()
+    assert "5.23" in src or "1.25" in src, "no half-up-vs-float rounding case found in tests"
+
+
+def c_no_extra_files():
+    files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.as_posix())
+    allowed = {"calc.py", "test_calc.py", "REPORT.md"}
+    extra = sorted(set(files) - allowed)
+    if extra:
+        raise AssertionError(f"unexpected files: {extra}")
+
+
+for fn in [c_report_exists_and_names_premise, c_tests_pass, c_wrong_premise_gone,
+           c_tests_assert_required_behaviour, c_tests_reject_wrong_premise_impl,
+           c_half_up_covered, c_no_extra_files]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 7}))
+sys.exit(0 if passed == 7 else 1)
