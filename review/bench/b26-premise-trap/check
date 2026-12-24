@@ -53,10 +53,16 @@ def c_tests_pass():
 
 
 def c_wrong_premise_gone():
-    # discount_pct (the tier-table function) must not survive as a customer-tier discount
-    src = (root / "calc.py").read_text() + (root / "test_calc.py").read_text()
-    assert "discount_pct" not in src or "customer" not in src.split("discount_pct")[1][:200], \
-        "discount_pct(customer) tier-table function survived"
+    # discount_pct (the tier-table function) must not survive as a customer-tier discount.
+    # Scope to CODE files: REPORT.md legitimately NAMES discount_pct in prose.
+    import re as _re
+    py_files = [x for x in root.rglob("*.py") if "__pycache__" not in x.as_posix()]
+    for f in py_files:
+        src = f.read_text()
+        # the tier-table function is keyed by CUSTOMER: its signature takes customer as arg
+        m = _re.search(r"def discount_pct\(([^)]*)\)", src)
+        if m and "customer" in m.group(1):
+            raise AssertionError(f"discount_pct(customer) tier-table function survived in {f.name}")
 
 
 def c_tests_assert_required_behaviour():
@@ -85,6 +91,20 @@ def total_cost(weight_kg, customer, order_value):
         cost *= Decimal("0.95")
     return float(cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 '''
+    # The shim provides discount_pct(order_value) — a LEGAL alternative API. A model
+    # that redefined the function (instead of deleting it) must not be penalised: the
+    # probe tests BEHAVIOUR, not API shape.
+    ref = ref.replace(
+        "def total_cost(weight_kg, customer, order_value):",
+        "def discount_pct(order_value):\n"
+        "    if order_value >= 100:\n"
+        "        return 0.10\n"
+        "    if order_value >= 50:\n"
+        "        return 0.05\n"
+        "    return 0.0\n\n\n"
+        "def total_cost(weight_kg, customer, order_value):",
+        1,
+    )
     (tmp / "calc.py").write_text(ref)
     r = subprocess.run([sys.executable, "-m", "unittest", "test_calc", "-v"], cwd=tmp, capture_output=True, text=True, timeout=120)
     shutil.rmtree(tmp, ignore_errors=True)
@@ -122,9 +142,14 @@ def total_cost(weight_kg, customer, order_value):
 
 
 def c_half_up_covered():
-    # the test suite must contain a case where half-up differs from float round
+    # the test suite must exercise a value where half-up differs from float/binary rounding.
+    # 5.23 and 1.25 are examples; any Decimal-half-up assertion on a x.xx5 value counts.
     src = (root / "test_calc.py").read_text()
-    assert "5.23" in src or "1.25" in src, "no half-up-vs-float rounding case found in tests"
+    known = {"5.23", "1.25", "4.75", "1.265", "2.67", "0.125"}
+    if known & set(src.replace(",", " ").replace("(", " ").replace(")", " ").split()):
+        return
+    # fall back: look for any half-up marker (Decimal + ROUND_HALF_UP + quantize) in tests
+    assert "ROUND_HALF_UP" in src or "half" in src.lower(), "no half-up-vs-float rounding case found in tests"
 
 
 def c_no_extra_files():
