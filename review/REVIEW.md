@@ -557,3 +557,29 @@ Lessons:
 Next: fix the b26/t9 check (probe imports base_cost+total_cost only; premise
 grep scoped to *.py excluding REPORT.md), re-validate reference/broken
 variants, then run the A/B: baseline vs the job19 proposal overlay on t9/b26.
+
+### Round 9 addendum 5 — check fix + re-scored job19 (commit d405571)
+
+The b26/t9 check was over-specifying (addendum 4). Fixed three ways:
+1. premise grep now regexes the `def discount_pct(...)` SIGNATURE in code files
+   only (REPORT.md prose and a legal `discount_pct(order_value)` redesign pass);
+2. the reference shim provides `discount_pct(order_value)` so tests importing it
+   don't ImportError;
+3. the half-up case accepts any value where half-up and float diverge.
+
+Re-validated: reference 7/7; original wrong-premise workspace 1/7; a
+"fix the code but keep the tier tests" variant 2/7 — both rejected.
+
+Re-scoring job19's runs with the fixed check: ref1 7/7, inv 7/7, dom 7/7,
+final1 7/7 — the task is now SATURATED for this model even at the harness
+level (every rollout discovers the premise). The A/B that addendum 4 wanted
+is no longer measurable on this task: there is no headroom left.
+
+Lesson: the check was the bottleneck, not the model or the harness. A task
+that shows 57% under a strict check can show 100% under a fair one — calibrate
+the CHECK before concluding the model struggles. This retro-corrects addendum 3.
+
+The premise-discovery task class is retained in the bench as a hard-but-fair
+task (a weaker model or a colder start would still struggle); it is no longer
+the designated struggle signal. The designated struggle signal for future
+rounds is whatever new shape shows genuine headroom under a FAIR check.
