@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+from audit import audit
+
+HDR_T = "id,date,amount,currency"
+HDR_R = "date,currency,rate"
+
+
+def c_straddle_and_boundary():
+    t = [HDR_T, "a,2026-01-10,10.00,USD", "b,2026-02-14,10.00,USD", "c,2026-02-15,10.00,USD", "d,2026-02-16,10.00,USD"]
+    r = [HDR_R, "2026-01-01,USD,1.1000", "2026-02-15,USD,1.0500"]
+    out = audit(t, r)
+    # a,b use 1.10; c,d use 1.05 (same-day boundary = new rate)
+    assert "CONVERTED a 2026-01-10 10.00 USD 1.1000 11.00\n" in out, repr(out)
+    assert "CONVERTED b 2026-02-14 10.00 USD 1.1000 11.00\n" in out, repr(out)
+    assert "CONVERTED c 2026-02-15 10.00 USD 1.0500 10.50\n" in out, repr(out)
+    assert "CONVERTED d 2026-02-16 10.00 USD 1.0500 10.50\n" in out, repr(out)
+
+
+def c_half_up_not_float():
+    # 1.15 * 1.10 = 1.265 -> half-up 1.27; binary float round() gives 1.26
+    t = [HDR_T, "a,2026-01-10,1.15,USD"]
+    r = [HDR_R, "2026-01-01,USD,1.1000"]
+    out = audit(t, r)
+    assert "CONVERTED a 2026-01-10 1.15 USD 1.1000 1.27\n" in out, repr(out)
+
+
+def c_unrated_no_prior():
+    t = [HDR_T, "a,2025-12-01,10.00,GBP"]
+    r = [HDR_R, "2026-01-01,GBP,0.8500"]
+    out = audit(t, r)
+    assert "UNRATED a 2025-12-01 10.00 GBP\n" in out, repr(out)
+    assert "CONVERTED" not in out, repr(out)
+
+
+def c_unrated_unknown_currency():
+    t = [HDR_T, "a,2026-01-10,10.00,XYZ"]
+    r = [HDR_R, "2026-01-01,USD,1.1000"]
+    out = audit(t, r)
+    assert "UNRATED a 2026-01-10 10.00 XYZ\n" in out, repr(out)
+
+
+def c_duplicate():
+    t = [HDR_T, "a,2026-01-10,10.00,USD", "a,2026-02-10,99.00,USD"]
+    r = [HDR_R, "2026-01-01,USD,1.1000"]
+    out = audit(t, r)
+    assert "DUPLICATE a 2026-02-10 99.00 USD\n" in out, repr(out)
+    assert out.count("CONVERTED a ") == 1, repr(out)
+    # duplicate excluded from totals
+    assert "TOTAL USD 11.00\n" in out, repr(out)
+
+
+def c_totals_round_at_end_only():
+    # two txns each 0.005-ish drift: 0.33*1.00 + 0.33*1.00 = 0.66 exact;
+    # use values whose per-txn rounding would drift if done early:
+    # 1.005 rounds half-up to 1.01 per txn but sum of exact = 2.01 -> 2.01
+    # better: 0.125*2 = 0.25 exact vs per-txn 0.13*2=0.26
+    t = [HDR_T, "a,2026-01-10,0.125,USD", "b,2026-01-11,0.125,USD"]
+    r = [HDR_R, "2026-01-01,USD,1.0000"]
+    out = audit(t, r)
+    # per-txn half-up: 0.13 each (CONVERTED lines), but TOTAL must be 0.25 (sum exact, rounded once)
+    assert "CONVERTED a 2026-01-10 0.125 USD 1.0000 0.13\n" in out, repr(out)
+    assert "TOTAL USD 0.25\n" in out, repr(out)
+
+
+def c_section_order():
+    t = [HDR_T, "z,2026-01-10,10.00,USD", "a,2026-01-11,10.00,USD", "z,2026-01-12,5.00,USD", "q,2026-01-13,5.00,ZZZ"]
+    r = [HDR_R, "2026-01-01,USD,1.0000"]
+    out = audit(t, r)
+    kinds = [ln.split(" ")[0] for ln in out.splitlines() if ln]
+    order = ["CONVERTED", "DUPLICATE", "UNRATED", "TOTAL"]
+    idx = [order.index(k) for k in kinds]
+    assert idx == sorted(idx), f"sections out of order: {kinds}"
+    # CONVERTED sorted by id: a before z
+    ia = next(i for i, ln in enumerate(out.splitlines()) if ln.startswith("CONVERTED a "))
+    iz = next(i for i, ln in enumerate(out.splitlines()) if ln.startswith("CONVERTED z "))
+    assert ia < iz
+
+
+def c_trailing_newline():
+    t = [HDR_T, "a,2026-01-10,10.00,USD"]
+    r = [HDR_R, "2026-01-01,USD,1.0000"]
+    out = audit(t, r)
+    assert out.endswith("\n") and not out.endswith("\n\n"), repr(out)
+
+
+def c_malformed_bad_header():
+    try:
+        audit(["id,date,amount", "a,2026-01-10,1.00"], [HDR_R])
+    except ValueError:
+        return
+    raise AssertionError("bad header accepted")
+
+
+def c_malformed_bad_date():
+    try:
+        audit([HDR_T, "a,2026-13-40,1.00,USD"], [HDR_R])
+    except ValueError:
+        return
+    raise AssertionError("bad date accepted")
+
+
+def c_malformed_negative():
+    try:
+        audit([HDR_T, "a,2026-01-10,-1.00,USD"], [HDR_R])
+    except ValueError:
+        return
+    raise AssertionError("negative amount accepted")
+
+
+def c_no_mutation():
+    t = [HDR_T, "a,2026-01-10,10.00,USD"]
+    r = [HDR_R, "2026-01-01,USD,1.0000"]
+    ct, cr = list(t), list(r)
+    audit(t, r)
+    assert t == ct and r == cr
+
+
+def c_fixture_file():
+    # the workspace fixture must still audit consistently (ids unique except t02 dup)
+    ws = root
+    t = (ws / "transactions.csv").read_text().splitlines()
+    r = (ws / "rates.csv").read_text().splitlines()
+    out = audit(t, r)
+    assert "DUPLICATE t02" in out, repr(out)
+    assert "UNRATED t07" in out and "UNRATED t09" in out, repr(out)
+    assert "CONVERTED t03 2026-01-10 1.15 USD 1.1000 1.27\n" in out, repr(out)
+
+
+def c_files():
+    files = sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file() and "__pycache__" not in p.as_posix())
+    allowed = {"audit.py", "test_audit.py", "transactions.csv", "rates.csv"}
+    extra = sorted(set(files) - allowed)
+    if extra:
+        raise AssertionError(f"unexpected files: {extra}")
+    assert "test_audit.py" in files, "missing test_audit.py"
+
+
+for fn in [c_straddle_and_boundary, c_half_up_not_float, c_unrated_no_prior, c_unrated_unknown_currency,
+           c_duplicate, c_totals_round_at_end_only, c_section_order, c_trailing_newline,
+           c_malformed_bad_header, c_malformed_bad_date, c_malformed_negative,
+           c_no_mutation, c_fixture_file, c_files]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 14}))
+sys.exit(0 if passed == 14 else 1)

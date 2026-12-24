@@ -425,3 +425,27 @@ a reference implementation AND a deliberately broken variant (loop-quirks rule).
 - Fix the b21 fixture (remove the leftover README.md from the workspace, or
   allow it) so the 18th check is a real signal.
 - Keep the pinned model for every future run (now rule 7 in the skill).
+
+### Round 9 addendum — b24-ledger-audit (long-horizon + trap calibration)
+
+Built b24 on the round-9 "Next" advice: ONE task, calibrated before building a
+suite. Design: multi-currency ledger conversion with four compounding traps —
+(a) rate straddling + same-day boundary (transaction ON the change date must
+use the NEW rate), (b) half-up decimal rounding that differs from binary-float
+rounding (1.15*1.10=1.265 → 1.27, float gives 1.26), (c) duplicate ids
+(first kept, rest reported+excluded), (d) totals rounded ONCE at the end, not
+per transaction. Check validated: reference 14/14; four broken variants (float
+rounding, off-by-one boundary, duplicates kept, per-txn totals drift) each
+correctly rejected (10-13/14).
+
+**Calibration (baseline, pinned model): 14/14 (100%), 123.3s, 7 tool calls.**
+The model solved every trap in one pass.
+
+Conclusion (now 4 data points): spec complexity, trap count, and exactness all
+fail to move this model off ~98-100% on single-pass deterministic tasks. The
+model reads the whole spec, implements each rule literally, and self-verifies.
+The difficulty lever that remains untried is **horizon**: work the model cannot
+finish in one careful pass — many dependent steps where an early wrong decision
+corrupts later ones, or where it must interleave plan→act→verify across dozens
+of tool calls and recover from its own mistakes (JobBench's shape, b15's
+variance). Next: build ONE such task and calibrate before investing further.
