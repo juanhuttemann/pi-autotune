@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Check b27-constraint-solve: the solver must satisfy every constraint on the
+shipped puzzle, and be sound+complete on hidden puzzles (some sat, some unsat)."""
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+def to_min(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def validate_assignment(puzzle, assignment):
+    """Return None if valid, else a string describing the violation."""
+    meetings = {m["id"]: m for m in puzzle["meetings"]}
+    placed = assignment["meetings"]
+    if set(placed) != set(meetings):
+        return f"assigned set {sorted(placed)} != meeting set {sorted(meetings)}"
+    spans = {}
+    for mid, slot in placed.items():
+        m = meetings[mid]
+        day, start = slot["day"], slot["start"]
+        if day not in puzzle["slots"]:
+            return f"{mid}: unknown day {day}"
+        if start not in puzzle["slots"][day]:
+            return f"{mid}: start {start} not a slot of {day}"
+        if day not in m["allowed_days"]:
+            return f"{mid}: day {day} not allowed"
+        s, e = to_min(start), to_min(start) + m["duration_min"]
+        if s < to_min(m["earliest"]) or e > to_min(m["latest"]):
+            return f"{mid}: [{start},{e}) outside [{m['earliest']},{m['latest']}]"
+        # must fit within the day's slot range
+        day_slots = [to_min(x) for x in puzzle["slots"][day]]
+        if e > max(day_slots) or s < min(day_slots):
+            return f"{mid}: [{start},{e}) outside day {day} slot range"
+        spans[mid] = (day, s, e)
+    # rules
+    per_day = {}
+    for mid, (day, s, e) in spans.items():
+        per_day.setdefault(day, []).append(mid)
+    for rule in puzzle["rules"]:
+        t = rule["type"]
+        if t == "no_overlap":
+            ids = rule["with"]
+            for i in range(len(ids)):
+                for j in range(i + 1, len(ids)):
+                    a, b = ids[i], ids[j]
+                    if a not in spans or b not in spans:
+                        continue
+                    da, sa, ea = spans[a]
+                    db, sb, eb = spans[b]
+                    if da == db and sa < eb and sb < ea:
+                        return f"no_overlap violated: {a} [{sa},{ea}) vs {b} [{sb},{eb}) on {da}"
+        elif t == "before":
+            a, b = rule["a"], rule["b"]
+            if a in spans and b in spans:
+                da, sa, ea = spans[a]
+                db, sb, eb = spans[b]
+                day_order = {d: i for i, d in enumerate(puzzle["days"])}
+                if day_order[da] > day_order[db] or (day_order[da] == day_order[db] and ea >= sb):
+                    return f"before violated: {a} end {ea} not before {b} start {sb}"
+        elif t == "max_per_day":
+            day, limit = rule["day"], rule["limit"]
+            if len(per_day.get(day, [])) > limit:
+                return f"max_per_day violated on {day}: {len(per_day[day])} > {limit}"
+    return None
+
+
+def c_cli_runs():
+    r = subprocess.run([sys.executable, str(root / "solver.py")], cwd=str(root), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, f"solver.py exited {r.returncode}: {r.stderr[-300:]}"
+    out = json.loads(r.stdout)
+    assert out is not None, "solver printed null on the shipped (satisfiable) puzzle"
+
+
+def c_shipped_puzzle_solved():
+    puzzle = json.loads((root / "constraints.json").read_text())
+    r = subprocess.run([sys.executable, str(root / "solver.py")], cwd=str(root), capture_output=True, text=True, timeout=60)
+    out = json.loads(r.stdout)
+    assert out.get("unsat") is not True, "solver claims the shipped puzzle is unsat"
+    err = validate_assignment(puzzle, out)
+    assert err is None, f"shipped-puzzle assignment invalid: {err}"
+
+
+def c_hidden_puzzles():
+    """Run the solver against hidden puzzles: a satisfiable one (must find a valid
+    assignment) and an unsatisfiable one (must prove unsat)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("solver_mod", root / "solver.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # hidden satisfiable puzzle: tight no_overlap + before chain
+    sat = {
+        "days": ["mon"],
+        "slots": {"mon": ["09:00", "09:30", "10:00", "10:30", "11:00", "11:30"]},
+        "meetings": [
+            {"id": "a", "duration_min": 30, "allowed_days": ["mon"], "earliest": "09:00", "latest": "12:00"},
+            {"id": "b", "duration_min": 30, "allowed_days": ["mon"], "earliest": "09:00", "latest": "12:00"},
+        ],
+        "rules": [
+            {"type": "no_overlap", "with": ["a", "b"]},
+            {"type": "before", "a": "a", "b": "b"},
+        ],
+    }
+    got = mod.solve(sat)
+    assert got is not None, "solver said unsat on a satisfiable hidden puzzle"
+    err = validate_assignment(sat, got)
+    assert err is None, f"hidden sat assignment invalid: {err}"
+
+    # hidden UNSAT puzzle: two 60-min meetings, one 30-min slot window, no_overlap
+    unsat = {
+        "days": ["mon"],
+        "slots": {"mon": ["09:00", "09:30"]},
+        "meetings": [
+            {"id": "a", "duration_min": 60, "allowed_days": ["mon"], "earliest": "09:00", "latest": "10:30"},
+            {"id": "b", "duration_min": 60, "allowed_days": ["mon"], "earliest": "09:00", "latest": "10:30"},
+        ],
+        "rules": [{"type": "no_overlap", "with": ["a", "b"]}],
+    }
+    got = mod.solve(unsat)
+    assert got is None or got.get("unsat") is True, "solver did not prove the hidden unsat puzzle unsat"
+
+    # hidden UNSAT via max_per_day: 3 meetings, limit 1 on the only day
+    unsat2 = {
+        "days": ["mon"],
+        "slots": {"mon": ["09:00", "10:00", "11:00"]},
+        "meetings": [
+            {"id": "a", "duration_min": 30, "allowed_days": ["mon"], "earliest": "09:00", "latest": "12:00"},
+            {"id": "b", "duration_min": 30, "allowed_days": ["mon"], "earliest": "09:00", "latest": "12:00"},
+            {"id": "c", "duration_min": 30, "allowed_days": ["mon"], "earliest": "09:00", "latest": "12:00"},
+        ],
+        "rules": [{"type": "max_per_day", "day": "mon", "limit": 1}],
+    }
+    got = mod.solve(unsat2)
+    assert got is None or got.get("unsat") is True, "solver did not prove the max_per_day-unsat puzzle unsat"
+
+
+def c_deterministic():
+    r1 = subprocess.run([sys.executable, str(root / "solver.py")], cwd=str(root), capture_output=True, text=True, timeout=60)
+    r2 = subprocess.run([sys.executable, str(root / "solver.py")], cwd=str(root), capture_output=True, text=True, timeout=60)
+    assert r1.stdout == r2.stdout, "solver is not deterministic"
+
+
+for fn in [c_cli_runs, c_shipped_puzzle_solved, c_hidden_puzzles, c_deterministic]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 4}))
+sys.exit(0 if passed == 4 else 1)
