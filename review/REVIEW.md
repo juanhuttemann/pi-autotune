@@ -621,3 +621,41 @@ Signals for the harness:
 This task is now the designated struggle signal for the EFFICIENCY axis.
 Next: A/B baseline vs a candidate that encodes "simplest sufficient
 algorithm + cheap validation" guidance, measured on b27 time/calls.
+
+### Round 9 addendum 7 — the over-engineering spiral, fixed at two levels
+
+Root cause of the "GPU idle" observation (user-reported, correctly): the b27
+baseline worker wrote an exponential differential fuzz test (5000 random
+puzzles, solve vs itertools.product brute force), wrapped it in
+`timeout 300`, watched it burn 5 min of CPU at 100%, then escalated to
+`timeout 600`. During those calls the model is idle waiting on the tool — no
+inference in flight, so the GPU sits quiet. 34x `timeout 300` + 6x
+`timeout 600` in one run. This is the over-engineering signature, and it eats
+the whole 900s worker budget on single tool calls.
+
+Two fixes, both committed:
+
+1. **Backstop (harness-level, `d035f9b`):** `src/bashcap.ts` + an extension
+   installed into EVERY worker agent dir by `makeProbeAgent`. It rewrites
+   embedded GNU `timeout <N>` prefixes (and an explicit tool `timeout` arg)
+   above 180s down to 180s, so no single bash call can eat the run budget.
+   Verified end-to-end in a real pi child: `timeout 999 sleep 30` with cap=5
+   -> "timed out after 5 seconds"; `timeout 3 echo hello` -> "hello" (short
+   commands untouched). Unit-tested (rewrite purity + install idempotence).
+
+2. **Prevention (skill, `59434cc`):** sharpened `simplest-sufficient` with the
+   exact observed anti-pattern ("the timeout spiral") and a one-question
+   pre-test check ("does this test take more than a few seconds? if yes, STOP,
+   you're building a fuzz harness — replace with 2-3 hand-picked cases").
+
+Note: the backstop applies to BOTH arms now, so the next A/B measures the
+SKILL on top of the backstop — i.e. does the skill prevent the spiral better
+than the backstop alone catches it. That is the right comparison.
+
+Also fixed this session: the worker/improver model-ref provider-split bug
+(`b6d848c`, normalizeModelId dropped the real provider for slash-containing
+ids), and `--keep` on bench.ts for inspecting job records.
+
+Pre-existing flaky test noted: engine.test.ts "run slots" concurrency assertion
+is timing-based and fails intermittently under parallel load (passes in
+isolation, failed on stashed baseline too) — not caused by these changes.
