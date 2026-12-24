@@ -1,0 +1,86 @@
+# Loop quirks — operational knowledge from review rounds 1–8
+
+Accumulated from `review/REVIEW.md`. Read before driving jobs or bench runs;
+update this file when a round discovers a new quirk.
+
+## Driving jobs (drive-learn.mjs + pi RPC)
+
+- **No RPC lifecycle marker after a background `/learn`.** The report arrives
+  as a custom `message_end`; RPC never emits `agent_settled`/`agent_end` for
+  the background job. The driver treats the report as completion with a 5s
+  grace for the Apply dialog; terminal setup-error notifications / failed
+  prompt responses exit 2. Don't wait for a settle event that never comes.
+- **Settle grace is 5s** (was 60s in round 5 — a full minute hid in every
+  run). Keep it low.
+- Model ids: pi session files store `message.model` as `provider/id`
+  already; don't rebuild `${provider}/${model}` (round 1's doubled-id bug).
+  `--improver` takes `provider/model`.
+- Worker+improver default in reviews: `arc-inference/qwen4-35b-a3b-unlocked`
+  (cloud). Confirm it still exists / is reachable before a long run.
+- Jobs write to `~/.cache/pi-autotune/job-<stamp>/`; state and reports to
+  `~/.pi/agent/pi-autotune/` (library, ledger, reports, backups,
+  installed.json). None of these exist until the first job — create nothing
+  by hand.
+- After a job, check for lingering `pi --mode json` children
+  (`pgrep -af 'pi --mode'`); round 1 left two 49-minute-old children.
+
+## Product failure shapes seen so far (check these first)
+
+- **Validator fallback masquerading as "no change".** When the harness changed
+  but the proposal is empty, inspect ledger/result for `fellBack: true` and
+  the `FALLBACK (validator: …)` marker in notes before believing
+  "_None._" (rounds 2–3). The hedge gate validates **only the component
+  field** (between the two `->` arrows); evidence prose may freely mention
+  dropped/unsupported material. A regex over free-form prose will always find
+  new ways to match — fix at the field-scope layer, not by adding prose
+  exceptions (round 3 lesson).
+- **Overlay-owned vs user-installed skills.** The validator's "already
+  installed" collision check must exempt skills the tool itself installed
+  (`ValidateOpts.ownedSkills`, round 7 fix), or the consolidator drops
+  overlay-owned skills believing the user owns them. Watch for regressions
+  here; also `installedContext()` must list only non-owned skills.
+- **Progress checklist rewinding.** trainTask stage callbacks once overwrote
+  `prog.stage` during the `--verify` library ablation (fixed with a
+  `verifying` guard, round 5). If verify-stage progress looks wrong, suspect
+  stage-callback ordering first.
+- **Grader JSON branch must keep stderr** in `detail` (round 5 fix) — a check
+  failure with empty reason means look at the grader's stderr path in
+  `src/tasks.ts`.
+- **Premise-conflict fixtures are gold.** Round 8's t8 shipped the *fixed*
+  implementation while task.md claimed failing tests; the job still produced
+  two useful rules. Don't "fix" such a fixture reflexively — note it and keep
+  it as a fixture, or rebuild the intended variant deliberately.
+
+## Bench (review/bench.ts)
+
+- Arms: `baseline` (empty overlay), `current` (installed), or
+  `--overlay name=file.json`. Alternating order; permutation test pooled only
+  for 2-arm runs (`src/stats.ts`).
+- **The empty baseline is very strong** (~96–100% on b1–b18 with the default
+  model). More rules/skills can *reduce* accuracy and raise latency (rounds
+  6, 8). Honest null results are expected outcomes; report them.
+- Cost discipline: full 12–18-task 3-arm runs ≈ 90 min+. Use `--only <ids>`
+  subsets (2 arms) while iterating; full suite only for release evidence.
+- b13-cron `MON-1` acceptance and b6-docspec KeyError are standing hard
+  failures across all arms. b15-patch-apply is the only high-variance task
+  (byte-exact diff apply); the installed overlay made it ~2× slower at n=2 —
+  noise, but if it repeats on a hard task, prune threshold rules.
+- Long "runs" can be environment suspends (timers don't advance during
+  suspend; round 8 saw a 6418s "run"). Also agent-side infinite bash loops in
+  cron tests hit the 900s worker timeout — check `next_runs` before blaming
+  the harness.
+- Validate any new bench task's `check` against a reference implementation
+  first; a wrong grader silently teaches nothing.
+- Bench reports tool calls and tool errors per arm (round 8) — use them to
+  distinguish "more reliable" from "fewer calls".
+
+## Reporting discipline
+
+- Round header: date, pi version, worker+improver models, task id, job id,
+  duration. Findings numbered. Retro always has three lines: surprised /
+  predicted wrong / slower than needed. End with Next.
+- Commit per round: `review: round N — <one-line summary>`. The repo's
+  commit-msg hook rejects AI-attribution trailers (Co-Authored-By Claude
+  etc.) — write plain messages.
+- Never claim an accuracy gain without bench numbers; never present a demo
+  job as validation.
