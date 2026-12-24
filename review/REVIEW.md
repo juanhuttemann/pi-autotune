@@ -449,3 +449,36 @@ finish in one careful pass — many dependent steps where an early wrong decisio
 corrupts later ones, or where it must interleave plan→act→verify across dozens
 of tool calls and recover from its own mistakes (JobBench's shape, b15's
 variance). Next: build ONE such task and calibrate before investing further.
+
+### Round 9 addendum 2 — b25-pipeline-audit (horizon task, first real struggle signal)
+
+Designed the horizon-shape task the round-9 conclusion called for: a shipped
+three-stage pipeline with THREE independent bugs (empty-region rows dropped;
+currency conversion ignored; binary-float rounding instead of decimal half-up),
+plus data files that must not be edited and a test suite that must be written.
+Check validated both ways: fixed reference 10/10; each single-bug variant
+re-introduced correctly rejected (2/10 each — the report-mismatch check catches
+every bug class).
+
+Two calibration runs:
+- run 1: **9/10 (90%)**, 185.8s, 13 tool calls. The ONLY failure was a section
+  ORDER issue (UNRATED before TOTAL) — and investigation showed the *spec was
+  ambiguous* about ordering while the check demanded one exact order. That is a
+  bad-check bug, not model struggle. Fixed the spec to state UNRATED-last and
+  made the check order-independent (set equality + structural assertions).
+- run 2 (fixed check): **10/10 (100%)**, 211.1s, 26 tool calls.
+
+Conclusion: even the horizon shape — find-and-fix with tests, no ground truth —
+is solved cleanly by this model in ~3.5 minutes. The 90% in run 1 was a fixture
+defect, not difficulty. Five task shapes now tested (single-pass spec x4,
+find-and-fix x1): all ~100% or explained by check bugs.
+
+Implication for the loop: on THIS model, harness improvements cannot show up as
+accuracy gains on these tasks — there is no accuracy headroom. The measurable
+axes left are (a) efficiency (tool calls, time — b25 used 26 calls vs a fixed
+reference's ~6), (b) robustness across runs (variance), and (c) tasks the model
+genuinely cannot do in one session (very long horizon, many dependencies, or
+requirements that conflict). The next lever to test is (c): a task whose
+correct solution requires discovering a WRONG PREMISE mid-task (the t8 shape
+that produced the best lessons), because premise discovery is the one thing a
+single careful pass cannot fake.

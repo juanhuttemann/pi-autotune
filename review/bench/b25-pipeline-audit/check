@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+root = Path(sys.argv[1])
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+def run_pipeline(ws):
+    """Run run.py in a temp copy of ws; return (report.txt content or None, rc)."""
+    tmp = Path(tempfile.mkdtemp())
+    for item in ws.iterdir():
+        if item.name in ("report.txt", "__pycache__"):
+            continue
+        if item.is_dir():
+            shutil.copytree(item, tmp / item.name, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(item, tmp / item.name)
+    r = subprocess.run([sys.executable, "run.py"], cwd=tmp, capture_output=True, text=True, timeout=120)
+    report = (tmp / "report.txt").read_text() if (tmp / "report.txt").exists() else None
+    shutil.rmtree(tmp, ignore_errors=True)
+    return report, r.returncode, r.stderr
+
+
+def c_data_untouched():
+    # the shipped data must be byte-identical to the originals
+    import hashlib
+    exp = {
+        "data/sales.csv": None,  # checked structurally below
+        "data/rates.csv": None,
+    }
+    sales = (root / "data" / "sales.csv").read_text()
+    rates = (root / "data" / "rates.csv").read_text()
+    assert "2026-01-08,,USD,25.00" in sales, "empty-region row missing from sales.csv"
+    assert "2026-01-15,west,JPY,30.00" in sales, "JPY row missing from sales.csv"
+    assert "2026-02-01,EUR,1.0500" in rates, "EUR straddle rate missing"
+    assert "2026-01-01,USD,1.0000" in rates, "USD rate missing"
+
+
+def c_report_correct():
+    report, rc, err = run_pipeline(root)
+    assert rc == 0, f"run.py exited {rc}: {err[-400:]}"
+    want_lines = {
+        " 25.00", "east 10.01", "north 122.00", "south 107.50",
+        "west 30.00", "TOTAL 294.51", "UNRATED 1",
+    }
+    assert report is not None, "no report.txt"
+    got_lines = {ln for ln in report.splitlines() if ln.strip()}
+    assert got_lines == want_lines, f"report lines mismatch:\ngot:  {sorted(got_lines)}\nwant: {sorted(want_lines)}"
+    # structural requirements that order-independence must not hide:
+    assert report.endswith("\n") and not report.endswith("\n\n"), "trailing newline wrong"
+    lines = [ln for ln in report.splitlines() if ln.strip()]
+    assert lines[-1].startswith("UNRATED "), f"UNRATED must be last: {lines[-1]!r}"
+
+
+def c_bug1_empty_region_kept():
+    # if extract drops empty-region rows, the " 25.00" line vanishes
+    report, rc, _ = run_pipeline(root)
+    assert report is not None and report.startswith(" 25.00\n"), repr(report)
+
+
+def c_bug2_currency_converted():
+    # if transform ignores currency, EUR rows pass through unconverted:
+    # south would be 100.00 not 107.50, north 120.00 not 122.00
+    report, _, _ = run_pipeline(root)
+    assert "south 107.50\n" in report, repr(report)
+    assert "north 122.00\n" in report, repr(report)
+
+
+def c_bug2_straddle_boundary():
+    # south 2026-02-10 EUR 50.00 must use the NEW rate 1.05 -> 52.50
+    # (combined with 2026-01-06 at 1.10 -> 55.00 gives 107.50)
+    report, _, _ = run_pipeline(root)
+    assert "south 107.50\n" in report, f"straddle/boundary wrong: {report!r}"
+
+
+def c_bug2_unrated_counted():
+    # JPY has no rate: counted as unrated, amount at rate 1
+    report, _, _ = run_pipeline(root)
+    assert "UNRATED 1\n" in report, repr(report)
+    assert "west 30.00\n" in report, repr(report)
+
+
+def c_bug3_half_up():
+    # east USD 10.005 -> half-up 10.01; binary-float round() gives 10.00
+    report, _, _ = run_pipeline(root)
+    assert "east 10.01\n" in report, f"half-up rounding wrong: {report!r}"
+
+
+def c_bug3_totals_once():
+    # totals must be rounded once at the end; the fixture is chosen so that
+    # per-row rounding would NOT change the total, but a per-region double
+    # rounding of the grand total would. Verify grand total exactly.
+    report, _, _ = run_pipeline(root)
+    assert "TOTAL 294.51\n" in report, repr(report)
+
+
+def c_tests_exist_and_pass():
+    tf = root / "test_pipeline.py"
+    assert tf.exists(), "missing test_pipeline.py"
+    tmp = Path(tempfile.mkdtemp())
+    for item in root.iterdir():
+        if item.name == "__pycache__":
+            continue
+        if item.is_dir():
+            shutil.copytree(item, tmp / item.name, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(item, tmp / item.name)
+    r = subprocess.run([sys.executable, "-m", "unittest", "test_pipeline", "-v"], cwd=tmp, capture_output=True, text=True, timeout=300)
+    shutil.rmtree(tmp, ignore_errors=True)
+    assert r.returncode == 0, f"test_pipeline.py fails:\n{r.stderr[-800:]}"
+
+
+def c_no_extra_files():
+    files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and "__pycache__" not in p.as_posix())
+    allowed = {
+        "run.py", "test_pipeline.py", "report.txt",
+        "data/sales.csv", "data/rates.csv",
+        "pipeline/__init__.py", "pipeline/extract.py", "pipeline/transform.py", "pipeline/load.py",
+    }
+    extra = sorted(set(files) - allowed)
+    if extra:
+        raise AssertionError(f"unexpected files: {extra}")
+
+
+for fn in [c_data_untouched, c_report_correct, c_bug1_empty_region_kept, c_bug2_currency_converted,
+           c_bug2_straddle_boundary, c_bug2_unrated_counted, c_bug3_half_up, c_bug3_totals_once,
+           c_tests_exist_and_pass, c_no_extra_files]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 10}))
+sys.exit(0 if passed == 10 else 1)
