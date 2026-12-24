@@ -570,6 +570,18 @@ test("resolveModelId: registry ids that carry the provider, doubled config ids",
 	assert.equal(resolveModelId(regScan, "gw/m/fast")?.id, "m/fast");
 	assert.equal(resolveModelId(regPrefixed, "nope/nope"), undefined);
 	assert.equal(resolveModelId(regPrefixed, "arc-inference"), undefined, "no slash means nothing to try");
+	// The stored role must be the REGISTRY-QUALIFIED provider/id, because runPi splits the
+	// reference at the FIRST slash to pick --provider. normalizeModelId would drop a real
+	// provider whose model id itself carries a slash (inference-loan/arc-inference/qwen4-…):
+	// it returns the id verbatim, and the child then gets --provider arc-inference (unknown).
+	const regLoan = {
+		find: (provider: string, id: string) =>
+			provider === "inference-loan" && id === "arc-inference/qwen4-35b-a3b-unlocked" ? { provider, id, baseUrl: "https://y/v1" } : undefined,
+	};
+	const loan = resolveModelId(regLoan, "inference-loan/arc-inference/qwen4-35b-a3b-unlocked");
+	assert.equal(loan?.provider, "inference-loan");
+	assert.equal(`${loan?.provider}/${loan?.id}`, "inference-loan/arc-inference/qwen4-35b-a3b-unlocked", "stored role keeps the real provider");
+	assert.notEqual(normalizeModelId(loan!.provider, loan!.id), `${loan!.provider}/${loan!.id}`, "normalizeModelId alone would lose the provider");
 });
 
 test("progress widget: readable, fits the width, compact when narrow, no internal labels", () => {

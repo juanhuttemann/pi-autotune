@@ -201,10 +201,14 @@ export default function (pi: ExtensionAPI) {
 			const config = loadConfig(p);
 			// pi 1.8 registry ids may themselves carry the provider ("arc-inference/qwen4-…")
 			// and old configs doubled it; resolve against the registry and store what it says.
+			// Store the REGISTRY-QUALIFIED "provider/id" (not normalizeModelId's output): the
+			// model id here can itself contain a slash, and runPi splits the reference at the
+			// FIRST slash to pick --provider. Normalizing first would drop the real provider
+			// ("inference-loan") and pass the id's own prefix ("arc-inference") instead.
 			const resolveRole = (role: "worker" | "improver", m: string | undefined): string | undefined => {
 				if (!m) return undefined;
 				const model = resolveModelId(ctx.modelRegistry, m);
-				return model ? (normalizeModelId(model.provider, model.id) ?? m) : m;
+				return model ? `${model.provider}/${model.id}` : m;
 			};
 			const worker0 = resolveRole("worker", config.worker);
 			const improver0 = resolveRole("improver", config.improver);
