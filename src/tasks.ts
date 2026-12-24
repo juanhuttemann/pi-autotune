@@ -81,7 +81,10 @@ function listFiles(root: string, skip: (rel: string) => boolean = () => false): 
 
 function folderTask(dir: string): Task {
 	const ws = join(dir, "workspace");
-	if (!existsSync(ws)) throw new Error(`${dir}: missing workspace/`);
+	// A task folder without workspace/ is a "work in the current directory" task
+	// with no input files: treat it as an empty starting directory instead of
+	// failing to load (the bench's older tasks are all of this shape).
+	const hasWs = existsSync(ws);
 	const prompt = readFileSync(join(dir, "task.md"), "utf8");
 	const meta = readJson<{ check?: string[] }>(join(dir, "task.json"), {});
 	const checkCmd = meta.check ?? (existsSync(join(dir, "check")) ? [join(dir, "check")] : undefined);
@@ -94,7 +97,7 @@ function folderTask(dir: string): Task {
 		if (basename(rel).includes(".")) markers.add(basename(rel));
 	}
 	// A hidden file that shares its name with a workspace file is not a usable marker.
-	const wsNames = new Set(listFiles(ws).map((r) => basename(r)));
+	const wsNames = new Set(hasWs ? listFiles(ws).map((r) => basename(r)) : []);
 	for (const m of [...markers]) if (wsNames.has(m)) markers.delete(m);
 	return {
 		id: basename(dir),
@@ -104,7 +107,8 @@ function folderTask(dir: string): Task {
 		hiddenMarkers: [...markers],
 		async prepareWorkspace(dst) {
 			rmrf(dst);
-			cpSync(ws, dst, { recursive: true });
+			if (hasWs) cpSync(ws, dst, { recursive: true });
+			else mkdirp(dst);
 			return dst;
 		},
 		async sourceForEditors(dst) {

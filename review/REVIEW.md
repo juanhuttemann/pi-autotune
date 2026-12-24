@@ -358,3 +358,70 @@ calls, 19 tool errors), p=0.67. Direction is noise at n=2 but the cost is visibl
 installed overlay roughly doubled time and tool calls on the hard task, and both current
 failures were "accepted malformed patch ''" (empty patch must raise). Lesson: on the hard
 task the rules buy thoroughness, not accuracy — if this repeats, prune the threshold rules.
+
+## Round 9 — 2026-12-24
+
+Goal: raise bench difficulty so the harness/model actually struggles (rounds
+6–8 showed the old 18-task bench is saturated: bare model ~98%), and pin the
+run model to the calibrated inference-loan Qwen.
+
+Setup: pi 1.5.0 (Pi-Bolt), worker+improver+bench = `inference-loan/arc-inference/qwen4-35b-a3b-unlocked`
+(pinned: driver writes it to `~/.pi/agent/pi-autotune/config.json`, settings.json
+defaults to it, bench.ts defaults `--model` to it). New tasks b19–b21 designed
+from the paper's failure modes (Fig. 9: unreconciled cross-file data; E.6:
+wrong premises, unverified outputs), each with a hidden check validated against
+a reference implementation AND a deliberately broken variant (loop-quirks rule).
+
+### Findings
+
+1. **Calibration (baseline arm, 1 run/task, pinned model):**
+   - b19-roster-reconcile: **13/13 (100%)**, 129.9s — clean reconciliation pass.
+   - b20-log-reducer: **16/16 (100%)**, 279.4s — stateful event processing solved.
+   - b21-state-machine: **17/18 (94.4%)**, 127.4s — the single failure was a
+     *fixture leak* (`README.md` left in workspace tripped the file-cleanliness
+     check), not a model error. The model's actual logic was correct.
+   - Pooled: 98.1% (46/47). **Still saturated.** The new tasks are harder to
+     spec but not harder to *solve* for this model — same conclusion as rounds
+     6/8, now with three more data points.
+2. **The difficulty lever that works is not spec length.** b19–b21 have longer,
+   more interlocking specs than the old tasks, yet the model still aced them.
+   Real struggle (per the paper and b15's history) comes from tasks with many
+   *hidden* interacting constraints where a wrong assumption compounds — or
+   from long-horizon work where the model must reconcile state it cannot hold
+   in one pass. Short deterministic contracts, however intricate, are solvable
+   in one careful pass.
+3. **Infrastructure fix:** `loadFolderTasks` threw on any task folder without
+   `workspace/`; the 15 old bench tasks never had committed workspaces
+   (`.gitignore` excludes `review/bench/*/workspace/`, so they existed only on
+   the original machine). Changed the loader to treat a missing `workspace/` as
+   an empty starting directory ("work in the current directory" tasks). All 20
+   tasks now load; 44 unit tests green; typecheck clean.
+4. **Model pinning verified end-to-end:** `pi --provider inference-loan --model
+   arc-inference/qwen4-35b-a3b-unlocked` returns OK; bench and driver both use
+   it; the child process cmdline in the run log confirms
+   `--provider inference-loan --model arc-inference/qwen4-35b-a3b-unlocked`.
+
+### Retro
+
+1. Surprised: three genuinely intricate spec tasks (reconciliation with
+   ambiguity rules, stateful downtime accounting, a JSON-Schema-subset
+   validator) were all solved at ~100% in one pass. Spec complexity ≠ task
+   difficulty for a strong model.
+2. Predicted wrong: expected b19/b20 to show real variance. They didn't. The
+   only "failure" was my own fixture bug (leftover README.md).
+3. Slower than needed: built 3 tasks + reference solutions + validated checks
+   (~1h) before calibrating; the calibration itself was 9 min. Fine — the
+   checks are reusable — but next time calibrate ONE task first to confirm the
+   difficulty lever before investing in more.
+
+### Next
+
+- The difficulty lever to pull next (pick ONE and calibrate before building):
+  (a) long-horizon multi-step tasks where the model must interleave planning,
+  execution and verification across many tool calls (the paper's JobBench
+  shape); (b) tasks with a *hidden* wrong-premise trap like t8's premise
+  conflict; (c) byte-exact large-output tasks like b15 but bigger. b15 remains
+  the only task with real variance — study WHY it is hard and generalize that.
+- Fix the b21 fixture (remove the leftover README.md from the workspace, or
+  allow it) so the 18th check is a real signal.
+- Keep the pinned model for every future run (now rule 7 in the skill).
