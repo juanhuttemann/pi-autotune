@@ -25,7 +25,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 /** Tools a focused worker run is reduced to when a task declares a tool_set. */
 export const MINIMAL_TOOL_SET = ["read", "bash", "edit", "write"] as const;
@@ -53,6 +53,14 @@ export const FUZZ_BLOCK_REASON =
 	"hand-picked cases instead; only build a fuzz harness if a specific case proved the simple version wrong.";
 
 /** Build the validate_solver tool definition. `runCase` executes one case and is injected for tests. */
+const ValidateParams = Type.Object({
+	code: Type.String({ description: "Python source defining solve(...) to validate" }),
+	cases: Type.Array(Type.Object({ name: Type.String(), expect: Type.String({ description: '"pass" or "fail"' }) }), {
+		description: "Hand-picked cases; each is run and compared against expect",
+	}),
+});
+export type ValidateParams = Static<typeof ValidateParams>;
+
 export function makeValidateTool(runCase: (code: string) => { ok: boolean; output: string }) {
 	return {
 		name: "validate_solver",
@@ -64,18 +72,13 @@ export function makeValidateTool(runCase: (code: string) => { ok: boolean; outpu
 		promptGuidelines: [
 			"Use validate_solver to check a solver on 2-3 hand-picked cases (one must pass, one must fail for the stated reason, one boundary) before trusting it; do not write a random-puzzle fuzz harness for validation.",
 		],
-		parameters: Type.Object({
-			code: Type.String({ description: "Python source defining solve(...) to validate" }),
-			cases: Type.Array(Type.Object({ name: Type.String(), expect: Type.String({ description: '"pass" or "fail"' }) }), {
-				description: "Hand-picked cases; each is run and compared against expect",
-			}),
-		}),
-		async execute(_toolCallId, params) {
-			const results = params.cases.map((c) => {
+		parameters: ValidateParams,
+		async execute(_toolCallId: string, params: ValidateParams) {
+			const results = params.cases.map((c: { name: string; expect: string }) => {
 				const r = runCase(params.code);
 				return `${c.name}: expected=${c.expect} got=${r.ok ? "pass" : "fail"} ${r.output.slice(0, 120)}`;
 			});
-			const allOk = params.cases.every((c, i) => {
+			const allOk = params.cases.every((c: { name: string; expect: string }) => {
 				const r = runCase(params.code);
 				return c.expect === "pass" ? r.ok : !r.ok;
 			});

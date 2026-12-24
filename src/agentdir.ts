@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, statSync, symlinkSync
 import { join, relative, resolve as resolvePath, sep } from "node:path";
 import type { Limiter } from "./proxy.ts";
 import { BASH_CAP_EXTENSION } from "./bashcap.ts";
+import { PROGRAMMABLE_EXTENSION } from "./programmable.ts";
 import { type Tree, writeTree } from "./tree.ts";
 import { mkdirp, rmrf, runProc, sha256, writeJson } from "./util.ts";
 
@@ -115,6 +116,19 @@ export function installBashCap(dst: string): void {
 	writeFileSync(join(dir, "bash-cap.ts"), BASH_CAP_EXTENSION);
 }
 
+/**
+ * Drop the programmable-levers extension (validate tool + fuzz-block + tool_set)
+ * into a worker agent dir. This is the "more than prompts and skills" layer: it
+ * changes what the worker CAN do (a cheap validate tool), what it MAY do (fuzz-shaped
+ * bash is blocked), and what it SEES (a narrowed tool set when a task declares one).
+ * Idempotent: overwrites any previous copy.
+ */
+export function installProgrammable(dst: string): void {
+	const dir = join(dst, "extensions");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "programmable.ts"), PROGRAMMABLE_EXTENSION);
+}
+
 /** The user's real pi + one overlay, for one worker run. */
 export async function makeProbeAgent(
 	snap: string,
@@ -141,6 +155,7 @@ export async function makeProbeAgent(
 	absolutizeLocalPaths(dst, realDir);
 	applyOverlay(dst, overlay);
 	installBashCap(dst);
+	installProgrammable(dst);
 	route(dst);
 }
 

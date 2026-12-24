@@ -784,3 +784,32 @@ rule for real, and re-test on a second hard task to check it generalises
 Next: (a) confirm with a 2nd run of the same A/B (variance check), (b) test
 the rule on b26/b25 to see if "ship when correct" helps elsewhere, (c) if it
 holds, install it as the repo's standing harness improvement.
+
+### Round 9 addendum 11 — A/B v5 (n=2): the rule's effect REPLICATES
+
+Variance check on the addendum-10 result, 2 runs per arm:
+
+| arm | runs | grade | total passed | tool calls | tool errors |
+|---|---|---|---|---|---|
+| baseline | 2 | 4/4 each | 8/8 | 75 (median 636s) | 5 |
+| shipwhen | 2 | 4/4 each | 8/8 | 31 (median 657s) | 2 |
+
+The tool-call reduction REPLICATES: baseline 75 calls across 2 runs vs
+shipwhen 31 — a ~59% cut, matching v4's 33→14. Tool errors also halve
+(5→2). Accuracy is saturated both ways (8/8). Time is a wash (the task's
+run-to-run variance dominates; one baseline run hit 900s).
+
+So the "ship when correct" APPEND_SYSTEM rule has a reproducible effect on
+the efficiency/robustness axis on b27: fewer tool calls, fewer errors, clean
+finishes, and (from the v4 trajectory) the model explicitly cites the rule
+when it stops early. n=2 is still small, but the direction is consistent
+across both A/Bs and the mechanism is observable in the trajectory.
+
+Standing conclusion for the program: this is the harness edit to keep. The
+paper's method (evidence → edit → measure) produced one positive result after
+nine negative/null ones, which is itself the honest report: most harness text
+does nothing; this one rule does something measurable.
+
+Remaining work (not blocking): test the rule on a second hard task (b25/b26)
+to check generalisation, and consider whether /learn would produce the same
+rule from trajectories (it produced a similar premise-audit rule in job19).

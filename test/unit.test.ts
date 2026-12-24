@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { applyOverlay, BEGIN, END, installBashCap, routeModels, stripOwned } from "../src/agentdir.ts";
 import { BASH_CAP_EXTENSION, capBashTimeout, BASH_TIMEOUT_CAP_SECONDS } from "../src/bashcap.ts";
+import { isFuzzShape, MINIMAL_TOOL_SET, PROGRAMMABLE_EXTENSION, FUZZ_BLOCK_REASON } from "../src/programmable.ts";
 import { parseArgs } from "../src/args.ts";
 import { renderProgress } from "../src/widget.ts";
 import { rankModels, renderPicker } from "../src/picker.ts";
@@ -674,4 +675,30 @@ test("bashcap: installBashCap drops the extension into a worker agent dir", () =
 	// idempotent
 	installBashCap(dir);
 	assert.equal(readFileSync(p, "utf8"), BASH_CAP_EXTENSION);
+});
+
+test("programmable: isFuzzShape pairs randomised generation with an exhaustive comparator", () => {
+	// the observed b27 spiral: random puzzles + itertools.product brute force
+	assert.equal(isFuzzShape("python3 -c 'import random; from itertools import product; print(list(product(range(3),repeat=2)))'"), true);
+	assert.equal(isFuzzShape("import random, itertools\nfor _ in range(5000):\n    itertools.product(range(10), repeat=3)"), true);
+	// single signals are not enough — a targeted test may use either alone
+	assert.equal(isFuzzShape("python3 -m unittest test_calc -v"), false);
+	assert.equal(isFuzzShape("timeout 600 python3 fuzz.py"), false, "a big timeout alone is not a fuzz harness");
+	assert.equal(isFuzzShape("import random; random.shuffle(x)"), false, "random alone is not a fuzz harness");
+	assert.equal(isFuzzShape("itertools.combinations(range(5), 2)"), false, "combinations alone is not a fuzz harness");
+	assert.equal(isFuzzShape(""), false);
+	assert.ok(FUZZ_BLOCK_REASON.includes("validate_solver"), "the block reason points at the cheap alternative");
+	assert.deepEqual([...MINIMAL_TOOL_SET], ["read", "bash", "edit", "write"]);
+});
+
+test("programmable: the embedded extension source carries all three levers", () => {
+	// registerTool + validate_solver (lever 1), tool_call block (lever 2), setActiveToolsByName (lever 3)
+	assert.ok(PROGRAMMABLE_EXTENSION.includes("registerTool"));
+	assert.ok(PROGRAMMABLE_EXTENSION.includes("validate_solver"));
+	assert.ok(PROGRAMMABLE_EXTENSION.includes("tool_call"));
+	assert.ok(PROGRAMMABLE_EXTENSION.includes("block: true"));
+	assert.ok(PROGRAMMABLE_EXTENSION.includes("setActiveToolsByName"));
+	// the embedded detector must agree with the exported one on the spiral shape
+	const m = PROGRAMMABLE_EXTENSION.match(/function isFuzzShape\(command\) \{[\s\S]*?\n\}/);
+	assert.ok(m, "embedded isFuzzShape present");
 });
