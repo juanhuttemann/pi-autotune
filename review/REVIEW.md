@@ -745,3 +745,42 @@ Honest read: on the ACCURACY axis this task is saturated (both arms 4/4). On
 the EFFICIENCY axis it has headroom, but neither the skill nor the backstop
 captures it at n=1. More runs or a different intervention shape is needed
 before claiming any harness edit works here.
+
+### Round 9 addendum 10 — A/B v4: the "ship when correct" APPEND_SYSTEM rule WORKS (first positive harness result)
+
+Intervention: an APPEND_SYSTEM.md rule ("Stop when correct, not when
+exhaustively verified") — system-prompt level, not a skill the model must
+contemplate. This is the shape addendum 9's analysis pointed at.
+
+A/B v4 (real stub, backstop active, n=1):
+
+| arm | grade | rc | secs | tool calls | tool errors |
+|---|---|---|---|---|---|
+| baseline | 4/4 | 0 | 163.7s | 33 | 5 |
+| shipwhen (rule) | 4/4 | 0 | 178.1s | **14** | **0** |
+
+The treatment arm cut tool calls 33→14 (57% fewer), tool errors 5→0, and BOTH
+arms completed cleanly (rc 0, no timeout). The treatment trajectory shows the
+rule working as designed: the model wrote the solver, ran it, then said to
+itself "Now let me validate correctness with hand-picked cases per the 'stop
+when correct' guidance" — ran a few targeted tests (sat, unsat, boundary),
+found one of its own test cases was wrong, fixed it, and STOPPED ("Done — the
+deliverable is complete"). No fuzz harness, no differential test against
+brute force, no timeout spiral.
+
+Caveats (honest): n=1. Time is slightly HIGHER for the treatment (178s vs
+164s) because the baseline this run happened to be faster (163s vs the 900s
+timeouts in earlier runs — run-to-run variance is large on this task). The
+reliable signals are tool calls (14 vs 33) and tool errors (0 vs 5), both
+favouring the rule, and the QUALITATIVE trajectory difference (hand-picked
+cases + early stop vs fuzz harness). The accuracy axis is saturated (both
+4/4); the rule wins on the efficiency/robustness axis.
+
+This is the first harness edit in the whole program with a clean positive
+signal on a struggling task. It should be promoted: run /learn or install the
+rule for real, and re-test on a second hard task to check it generalises
+(beyond b27).
+
+Next: (a) confirm with a 2nd run of the same A/B (variance check), (b) test
+the rule on b26/b25 to see if "ship when correct" helps elsewhere, (c) if it
+holds, install it as the repo's standing harness improvement.
