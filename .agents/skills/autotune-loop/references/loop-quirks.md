@@ -179,3 +179,26 @@ bench runs; update this file when a round discovers a new quirk.
   mechanism editor times out, read its events before concluding the rollout needed no code.
 - **Sandboxes nest only without mounts under home.** The unattended loop therefore lives in
   `/var/tmp/pi-autotune-auto/`, not in `~/.cache`.
+
+## Round 12 operational quirks (2026-12-25)
+
+- **The mechanism editor's FOURTH failure shape is thinking starvation.** On the dirty b27
+  rollout, dom1 and mech1 both timed out at 1200s with 34/45 tool calls — ALL DISTINCT (no
+  repeat, so LoopGuard stayed silent, correctly) — but 9,796 `message_update` events, nearly
+  all `thinking_start`/`thinking_end`: the slow-thinking model consumed the whole editor
+  budget reasoning. Nothing was written. Diagnosis: count `message_update` thinking events
+  per editor session; a high thinking-event count with few tool calls and zero writes means
+  starvation, not looping. Neither prompt rules nor the repeat-call guard reach this shape;
+  the candidate fixes are a per-phase wall-clock budget or a thinking-level cap for editor
+  sessions.
+- **A rule that says what NOT to do but not when to ship makes the model stop early.** The
+  b27rule overlay (spec-as-sole-source + standalone-repro) cut b27 calls 68% but one run
+  shipped the stub (1/4 in 82s): unlike the round-9 shipwhen rule ("that is DONE. Report
+  it."), it had no explicit done-language, so "pin it with one boundary case" read as licence
+  to stop after minimal verification. When writing an efficiency rule, pair every prohibition
+  with an explicit finish condition.
+- **Bench cost on b27:** baseline runs are 420-900s each; a 3-task × 2-arm × 3-run A/B took
+  83 min. Use `--only` subsets and expect ~1.5h per paired n=3 A/B on this task.
+- **`review/bench.ts` deletes its temp dir without `--keep`** — trajectories of failed runs
+  are gone unless you pass `--keep`. Round 12 lost the stub-shipping trajectory that way;
+  the grade summary survived in the log. Use `--keep` when a run fails unexpectedly.

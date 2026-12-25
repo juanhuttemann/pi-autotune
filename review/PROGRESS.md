@@ -7,7 +7,7 @@
 
 | Total Rounds Logged | Validated Gains | Mixed | Null | Negative | Infra | Library Entries | Latest Round |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 15 | **1** | 2 | 4 | 3 | 5 | 10 | R11 (mixed) |
+| 16 | **1** | 2 | 4 | 4 | 5 | 3 | R12 (negative) |
 
 ## 1. Accuracy Over Time
 
@@ -40,3 +40,17 @@
 | **R9c** (`b03bbb2`) | `GAIN` | b27-constraint-solve | bench, prompt | acc 100%→100% (+0%); calls 36→15 (-58%); time 478.6s→497.4s; err 3.3→0.7 | Always-on ship-when-correct rule stopped fuzz-harness spirals: calls 36->15/run (-58%), errors 3.3->0.7/run (-79%), 100% acc |
 | **R10** (`d95db32`) | `MIXED` | t9, t10 | infra, extension, prompt, skill | acc 100%→100% (+0%); calls 7→5 (-29%); time 147.6s→52s; err 0→0 | Shipped real-Pi extcheck & bwrap sandbox; b27 mech timed out (153 calls); t10 mech wrote valid ext that never fired; prompt rule merged |
 | **R11** (`a1f93f5`) | `MIXED` | t10, b27 | prompt, extension | — | Trigger-shape step prevented dead code on clean t10 (30s KEEP_BASE), but dirty b27 exposed non-deterministic 270x identical-grep loop |
+| **R12** (`ed9fbc2`) | `NEG` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt, skill, infra | acc 98.4%→88.5% (-9.9%); calls 179→115 (-36%); time 132.2s→167s; err 29→5 | b27rule cut b27 calls 135->43 and errors 29->3 and killed the probe-injection pathology, but pooled accuracy fell 98.4->88.5 (one run shipped the stub, 1/4 in 82s) because the rule lacks explicit done-language; dom1/mech1 timed out via thinking starvation (9796 thinking events, 45 distinct calls, 0 writes) — a shape LoopGuard cannot catch |
+
+## Recorded Benchmark Runs (`review/bench.ts`)
+
+| Date | Round | Task | Arm | n | Mean % | Median s | Calls | Errors | Skill Reads | Ext Fires | Med In-Tok | Why |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 2026-12-25 | R12 | b1-csv-script | baseline | 3 | 100% | 130.8s | 12 | 0 | 0 | 0 | 26887 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
+| 2026-12-25 | R12 | b1-csv-script | b27rule | 3 | 100% | 150.7s | 19 | 1 | 1 | 0 | 27333 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
+| 2026-12-25 | R12 | b26-premise-trap | baseline | 3 | 95.2% | 121.3s | 32 | 0 | 0 | 0 | 27445 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
+| 2026-12-25 | R12 | b26-premise-trap | b27rule | 3 | 90.5% | 186.9s | 53 | 1 | 3 | 0 | 27856 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
+| 2026-12-25 | R12 | b27-constraint-solve | baseline | 3 | 100% | 805.1s | 135 | 29 | 0 | 0 | 27373 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
+| 2026-12-25 | R12 | b27-constraint-solve | b27rule | 3 | 75% | 136.7s | 43 | 3 | 0 | 0 | 27828 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
+| 2026-12-25 | R12 | POOLED | baseline | 9 | 98.4% | 132.2s | 179 | 29 | 0 | 0 | 27373 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
+| 2026-12-25 | R12 | POOLED | b27rule | 9 | 88.5% | 167s | 115 | 5 | 4 | 0 | 27828 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |

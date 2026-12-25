@@ -6,11 +6,11 @@ This roadmap sequences the work across six milestones so the `autotune-loop` adv
 
 ---
 
-## Current Baseline (after Round 11)
+## Current Baseline (after Round 12)
 
-- **Working:** `k=1` Propose → Probe → Compose → Reflect → Library → Consolidate pipeline, `--verify` held-out check & w/o-library ablation, bubblewrap worker sandbox, real-Pi canary extension testing (`src/extcheck.ts`), mechanism editor (`prompts/propose_mech.md`).
-- **Measured progress:** 1 replicated efficiency gain (`shipwhen` rule on `b27`: tool calls `-58%`, tool errors `-67%`, accuracy unchanged at `100%`). Accuracy gains remain unmeasured because ~25/27 bench tasks are saturated at `96–100%` on the bare model.
-- **Open bottlenecks:** mechanism editor repetition loop (Round 11: 270× identical grep), editor not sandboxed, `k=1` only (no parallel/sequential recursion or anonymized selector), 4 of 8 paper harness components missing, Pi SDK/RPC/templates/codemode/settings unused, `--session` untested end-to-end.
+- **Working:** `k=1` Propose → Probe → Compose → Reflect → Library → Consolidate pipeline, `--verify` held-out check & w/o-library ablation, bubblewrap worker sandbox, real-Pi canary extension testing (`src/extcheck.ts`), mechanism editor (`prompts/propose_mech.md`), LoopGuard repeat-call breaker, sandboxed editors, `rollout_evidence` trigger grounding.
+- **Measured progress:** 1 replicated efficiency gain (`shipwhen` rule on `b27`: tool calls `-58%`, tool errors `-67%`, accuracy unchanged at `100%`). Round 12's `/learn` product on b27 repeated the efficiency win (calls `-68%`, errors `-90%`, probe-injection pathology eliminated) but regressed pooled accuracy `98.4%→88.5%` (one run shipped the stub: the rule lacks explicit done-language). Accuracy gains remain unmeasured because ~25/27 bench tasks are saturated at `96–100%` on the bare model.
+- **Open bottlenecks:** mechanism editor thinking starvation (Round 12: 9,796 thinking events, 45 distinct calls, 0 writes — a shape LoopGuard cannot catch), `k=1` only (no parallel/sequential recursion or anonymized selector validated live), 4 of 8 paper harness components missing, Pi SDK/RPC/templates/codemode/settings unused, `--session` untested end-to-end.
 - **Visuals & history:** see [review/PROGRESS.md](review/PROGRESS.md) and [review/REVIEW.md](review/REVIEW.md).
 
 ---

@@ -7,6 +7,10 @@ Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual 
 ## [Unreleased]
 
 ### Added
+- **Round 12 review artifacts & candidate (2026-12-25):**
+  - Added `review/overlays/b27rule/` — the `/learn` product on the b27 spiral evidence (`APPEND_SYSTEM.md` spec-as-sole-source + standalone-repro rule, plus the `premise-audit` skill), validated with `review/overlay.ts check`.
+  - Recorded the round-12 A/B (b27+b26+b1, n=3 per arm): efficiency win on b27 (calls 135→43, errors 29→3, probe-injection pathology eliminated) with an accuracy regression (pooled 98.4%→88.5%, one run shipped the stub) — outcome `negative`, honestly recorded.
+  - Documented the mechanism editor's fourth failure shape (thinking starvation: 9,796 thinking events, 45 distinct tool calls, zero writes, LoopGuard correctly silent) in `references/loop-quirks.md`.
 - **Editor reliability, full Pi surface & Harness² `k > 1` parity (M2–M4, 2026-12-25):**
   - Added live RPC repeat-call loop breaker (`src/loopguard.ts` + `runPiRpc()` in `src/pi.ts`) that detects degenerate editor repetition (Round 11's 270× grep loop) and sends `steer` → `abort` over Pi's RPC channel; sandboxed editor & reflector sessions in bubblewrap.
   - Added `rollout_evidence` trigger-grounding validation to `src/extcheck.ts` so extension checks verify their trigger string actually occurred in the reference rollout before running Pi.

@@ -1057,3 +1057,129 @@ is the candidate for a future round, and is a src change, not a prompt change.
 
 This is a mixed result recorded, not a failure to hide: one prompt fix demonstrably changed
 editor behavior on identical input, and the same round exposed the next, deeper failure mode.
+
+## Round 12 — 2026-12-25
+
+Pre-registration (written BEFORE any measurement this round):
+
+- **Target (ROADMAP M2, the only open item):** first validated extension gain — ship a harness
+  change produced by `/learn` on the spiral evidence that fires in probes and beats baseline on
+  the bench at n >= 3. Secondary: live-validate the M2 code shipped in `dac7d3d` (LoopGuard
+  repeat-call breaker, sandboxed editors, `rollout_evidence` trigger grounding) on a real job.
+- **Why b27 as the training task:** it is the only task with a reproduced dirty rollout (spiral
+  signature: 29-51 calls, 5-7 errors, 645-900s, 34 spiral signals in round 11's fresh baseline).
+  The mechanism editor has now failed three ways on rollouts (orientation spiral, dead code,
+  270x grep loop); the M2 fixes target exactly those, and this job is their first live use.
+- **Hypothesis:** with LoopGuard + sandboxed editors + the round-11 trigger-shape prompt step,
+  the mech editor on a dirty b27 rollout either (a) writes an extension whose trigger shape is
+  grounded in the rollout (verifiable via `rollout_evidence` / fires > 0 in probe runs), or
+  (b) times out / loops again — in which case LoopGuard's interventions must appear in the
+  ledger (`loopInterventions`) and the round records the guard's behaviour honestly.
+- **Win criterion (pre-registered, n >= 3 per arm, same bench call):** candidate beats baseline
+  on b27 efficiency (tool calls per run) with no accuracy regression (candidate mean pct >=
+  baseline mean pct - one run's worth of noise), AND the candidate's extension (if any) shows
+  `ext fires > 0` in its probe runs. A prompt/skill-only candidate that cuts calls without
+  regression also counts as a gain for M2's item ONLY if it is the `/learn` product; a hand-made
+  overlay does not.
+- **Setup:** Pi-Bolt (pi on PATH), worker = improver =
+  `inference-loan/arc-inference/qwen4-35b-a3b-unlocked` (verified `Reply OK` this session),
+  job on `review/bench/b27-constraint-solve` with `--probes 2 --answer no`, editor budget 1200s,
+  workers sandboxed via bubblewrap (probed working on this host).
+
+Measurement plan (pre-registered BEFORE the bench):
+- A/B in ONE `review/bench.ts` call, n=3 per arm, alternating: arms `baseline,b27rule`,
+  tasks `b27-constraint-solve` (primary, efficiency axis), `b26-premise-trap` +
+  `b1-csv-script` (regression guards). `--round 12 --why "..."` records every run.
+- WIN = on b27: candidate mean tool-calls-per-run < baseline AND no accuracy regression
+  (candidate mean pct >= baseline mean pct, or the gap within one run of noise), with the
+  candidate's rule observable in trajectories. Extension fires are n/a (prompt/skill-only
+  candidate — the composer dropped extensions; recorded honestly).
+- LOSS/NULL = no call reduction, or an accuracy regression on b27/b26/b1.
+
+### Round 12 results — the job, the live M2 validation, and the A/B
+
+**The job (`job-2026-12-25T15-44-30`, b27, `--probes 2`, ~65 min):**
+
+- Reference runs reproduced the dirty rollout: ref1 87 calls / 10 errors / 760s (4/4), ref2
+  timeout at 900s / 39 calls / 6 errors (4/4). Accuracy saturated; the efficiency headroom is
+  real, as on every prior b27 run.
+- **inv1 WIN:** wrote `APPEND_SYSTEM.md` (spec-as-sole-source + standalone-repro rule) grounded
+  in ref1's ~20-call filesystem hunt and its 6× `AttributeError: module 'dbg' has no
+  attribute '_probe'` probe-injection failures. Validator-clean, no fallback.
+- **dom1 and mech1 TIMED OUT at 1200s with nothing written — but with a NEW failure shape.**
+  Both made only 34 / 45 tool calls, ALL DISTINCT (top repeat 1×): no repetition loop, no
+  orientation spread. The events show what consumed the budget: 9,796 `message_update`
+  streaming events, overwhelmingly `thinking_start`/`thinking_end` — the slow-thinking model
+  spent the whole editor budget reasoning, not calling tools or writing. This is the FOURTH
+  mechanism-editor failure shape (orientation spiral → dead code → 270× loop → thinking
+  starvation), and it is the first one LoopGuard could not catch, because there was no
+  repeated call to break: `loopInterventions` is empty in both ledger rows, exactly as the
+  guard's design predicts. The round-11 prompt fix (budget + trigger-shape step) did not
+  reach this shape either — the editor never got to "write a first version" because it never
+  stopped thinking.
+- compose1 kept inv1's rule (citing the probe contrast: inv1 rollouts had 0 search calls vs
+  ref1's ~20), merged the t9/t10 re-derive lesson into one paragraph, and the consolidator
+  produced the final proposal: `APPEND_SYSTEM.md` + `skills/premise-audit/SSKILL.md` (no
+  extension — the composer dropped extensions for lack of rollout contrast, honestly).
+- Library: b27 added as a new entry; t9 and t10 revised with this task's evidence.
+
+**The A/B (`bench-2026-12-25T16-54-16`, n=3 per arm, one call, tasks b27+b26+b1):**
+
+| task | baseline | b27rule | p |
+|---|---|---|---|
+| b1-csv-script | 100% (3/3), 12 calls | 100% (3/3), 19 calls | 1.000 |
+| b26-premise-trap | 95.2% (2/3), 32 calls | 90.5% (1/3), 53 calls | 1.000 |
+| b27-constraint-solve | 100% (3/3), 135 calls, 29 errs | 75% (2/3), 43 calls, 3 errs | 1.000 |
+| POOLED | 98.4%, 179 calls, 29 errs | 88.5%, 115 calls, 5 errs | 0.455 |
+
+Verdict against the pre-registered criterion: **NEGATIVE on accuracy, POSITIVE on
+efficiency, and the pre-registered win condition (no accuracy regression) FAILED.** The
+efficiency win is large and consistent — b27 tool calls 135→43 (-68%), errors 29→3 (-90%),
+and the probe-injection pathology the rule targets vanished entirely (0 `_probe` occurrences
+in both candidate probe runs vs 405/193 in the references). But the accuracy cost is real:
+one b27 candidate run scored **1/4 in 82s — it shipped the stub** (`NotImplementedError:
+write me` still in solver.py), and b26 dipped 95.2→90.5 with the premise-audit skill reading
+on all 3 runs (3 skillReads) yet still missing a check. The candidate has NO explicit
+"done" language — unlike the round-9 shipwhen rule ("that is DONE. Report it."), the b27rule
+text only says what NOT to do (no filesystem hunt, no probe injection, no placeholder
+expectations), so the model read "resolve ambiguities from the spec … pin it with one boundary
+case" as licence to stop after minimal verification. This is the round-9 lesson inverted:
+the rule that cut calls also cut the bar for what counts as finished, because it never said
+when to ship.
+
+Honest read: a mixed-to-negative round. The efficiency mechanism is confirmed and the
+failure is characterised (missing done-language + skill overhead on b26), which is exactly
+what the next round needs to fix. The M2 live-validation half of the round SUCCEEDED as
+infrastructure evidence: sandboxed editors ran, LoopGuard behaved as designed (silent when
+no loop), and the fourth failure shape (thinking starvation) is now on record with its
+event-level evidence.
+
+### Retro
+
+1. Surprised: the mechanism editor's fourth failure mode is thinking starvation — 9,796
+   streaming thinking events with 45 distinct tool calls and zero writes. No prompt rule and
+   no repeat-call guard reaches it; only a thinking-budget or wall-clock-per-phase mechanism
+   would.
+2. Predicted wrong: that the /learn product would be extension-shaped or neutral on accuracy.
+   The composer honestly dropped extensions (no contrast), and the prompt rule it produced
+   cost 10 accuracy points pooled — the round-9 ship-when-correct rule's success depended on
+   its explicit DONE language, which this rule lacks.
+3. Slower than needed: the A/B took 83 min because b27 baseline runs are 420-900s each; the
+   `--only` subset kept it from being 3× longer, but a faster b27 grader or fewer baseline
+   runs would halve the cost.
+
+### Next
+
+- **Round 13 candidate (one bounded target):** add explicit done-language to the b27rule
+  overlay ("a working solution that passes the shipped input plus 2-3 hand-picked cases is
+  DONE — report it") and re-run the SAME pre-registered A/B (n=3, b27+b26+b1). Win = the
+  1/4 stub-shipping failure disappears AND the accuracy regression closes (pooled >= baseline
+  - noise) WHILE keeping the call reduction. This is a prompt-text change to an existing
+  overlay, authorized by round 12's evidence; it does not need a new job.
+- Mechanism editor (standing, M2): the thinking-starvation shape needs a src-level fix —
+  e.g. a per-phase wall-clock budget in the editor loop or a thinking-level cap for editor
+  sessions (`defaultThinkingLevel` is already an editable overlay surface). Do NOT add more
+  prompt prose for it; three prompt attempts have now failed on three different shapes.
+- b26 skill overhead: the premise-audit skill read 3× on b26 and still missed a check —
+  watch whether round 13's done-language change also steadies b26, or whether the skill's
+  trigger line should be narrowed.
