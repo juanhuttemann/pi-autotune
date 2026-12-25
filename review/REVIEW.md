@@ -1366,3 +1366,77 @@ loop should stop treating rounds 12-13's accuracy swings as signal.
 - The efficiency axis on b27 stays open as a standing target, but only on a task that is NOT
   accuracy-saturated (M5's job) — b27 is saturated at 100% for the bare model, so call
   reduction there is the only measurable axis and it is currently NEGATIVE for the candidate.
+
+## Round 15 — 2026-12-25
+
+Pre-registration (BEFORE measuring):
+
+- **Target (rounds 13-14's Next, evidence-authorized):** the b27rule overlay's remaining
+  defect is cost: the premise-audit skill fires on b26 (3 skill reads) without preventing the
+  missed check (95.2% in rounds 13 AND 14), and the overlay's verification language makes the
+  model build harnesses on top of hand-picked cases (b27 calls 72 vs 34). ONE bounded change:
+  drop `skills/premise-audit/` from the overlay, keeping only the three APPEND_SYSTEM
+  paragraphs (done-language, spec-as-sole-source, standalone-repro) — the skill's validated
+  core is already carried by the prompt paragraph, per the consolidator's own round-12 note.
+- **Win criterion (same A/B, n=3 per arm, one call):** WIN = b26 back to 100% (3/3) AND b27
+  calls down toward baseline (34), with b27 staying 100% (3/3). NULL/LOSS = b26 still < 100%,
+  or b27 calls not reduced, or b27 accuracy drops.
+- **Setup:** identical model/tasks/arms as rounds 12-14, `--round 15 --keep`.
+
+### Round 15 results — the narrowed overlay is a null; the skill was NOT the b26 cause
+
+**The A/B (`bench-2026-12-25T21-28-24`, n=3 per arm, one call, `--keep`):**
+
+| task | baseline | b27rule | p |
+|---|---|---|---|
+| b1-csv-script | 100% (3/3), 29 calls | 100% (3/3), 18 calls | 1.000 |
+| b26-premise-trap | 95.2% (2/3), 41 calls | 95.2% (2/3), 54 calls | 1.000 |
+| b27-constraint-solve | 100% (3/3), 80 calls | 100% (3/3), 92 calls | 1.000 |
+| POOLED | 98.4%, 150 calls, 13 errs | 98.4%, 164 calls, 22 errs | 1.000 |
+
+Against the pre-registered criterion, all three clauses failed or held:
+
+1. **b26 did NOT return to 100% (loss clause met).** Both arms sat at 95.2% — and crucially
+   the BASELINE also missed a check this round (baseline #1, 6/7). So the b26 miss is NOT
+   caused by the premise-audit skill: it is task variance on a premise-trap task where both
+   arms sometimes miss one check. The skill was exonerated; rounds 13-14's "candidate worse
+   on b26" was partly the skill and partly this variance. With the skill dropped, skillReads
+   is now 0 everywhere (confirming the drop took effect) and b26 is unchanged.
+2. **b27 calls did NOT come down toward baseline (loss clause met).** 92 vs 80 — the narrowed
+   overlay is still slightly more expensive than baseline on b27, and one candidate run hit
+   the 900s timeout. The efficiency cost is a property of the prompt paragraphs (the
+   verification language), not the skill.
+3. **b27 accuracy held at 100% (3/3)** — the done-language's stub-fix survives the narrowing,
+   a fourth independent confirmation.
+
+Honest read: a NULL round that closed a question. The premise-audit skill was NOT the b26
+cause (the baseline misses too), and dropping it did not recover the efficiency loss (the
+paragraphs carry it). The b27rule overlay is now characterised as far as these tasks allow:
+it fixes the stub-shipping pathology reliably, costs a little efficiency on b27, and is
+accuracy-neutral elsewhere. It is not a validated gain, and rounds 12-15 together show that
+on this task set the only durable, thrice-confirmed effect is the behavioural stub-fix.
+
+### Retro
+
+1. Surprised: the baseline also missed a b26 check this round — the "candidate worse on b26"
+   pattern from rounds 13-14 was half task variance, not half harness effect.
+2. Predicted wrong: that dropping the skill would recover b26 to 100% and cut b27 calls.
+   Neither moved; the cost lives in the prompt paragraphs, and b26's miss is variance.
+3. Slower than needed: 70 min; the b27rule_3 run hit the 900s timeout (a spiral inside one
+   candidate run), which is the efficiency story again.
+
+### Next
+
+- **The b27rule overlay has reached its measurable ceiling on this task set.** Four A/Bs
+  (rounds 12-15) agree: the stub-fix is real and thrice-confirmed; the efficiency cost is
+  real and lives in the verification paragraphs; b26's miss is variance. The standing
+  conclusion: KEEP the overlay as a candidate (it is honest and the stub-fix is valuable),
+  but do not claim a gain — and do not run another b27 accuracy A/B on it.
+- **Round 16 candidate (one bounded target, from ROADMAP M5 — the real bottleneck):** the
+  reason rounds 12-15 could only measure behaviour and calls is that ~25/27 bench tasks are
+  accuracy-saturated at ~100% for the bare model. M5's first item is to DIAGNOSE the
+  saturation: audit b1-b27, tag which tasks are saturated smoke tasks vs which have real
+  headroom (target 40-75% bare-model score), and retire or rebuild the saturated ones. This
+  is analysis + a calibrated new task, not a prompt change — it gives every future round
+  statistical power. Pre-register: produce a saturation table for b1-b27 (bare-model score
+  across n>=3) and pick ONE task with genuine headroom to calibrate as a new hard task.

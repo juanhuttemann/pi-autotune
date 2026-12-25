@@ -7,6 +7,9 @@ Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual 
 ## [Unreleased]
 
 ### Added
+- **Round 15 review artifacts (2026-12-25):**
+  - Narrowed `review/overlays/b27rule/` to `APPEND_SYSTEM.md` only (dropped the premise-audit skill; its validated core is carried by the prompt paragraph).
+  - Recorded the round-15 A/B (b27+b26+b1, n=3 per arm, `--keep`): a null that closed a question — the skill was NOT the b26 cause (the baseline also missed a check; task variance), and dropping it did not recover the efficiency cost (it lives in the verification paragraphs). The stub-fix survived (4th confirmation); outcome `null`.
 - **Round 14 review artifacts (2026-12-25):**
   - Fixed `review/bench/b27-constraint-solve/check`: each hidden puzzle now runs in its own child process with a 20s timeout, so a correct-but-slow solver FAILS that puzzle (3/4) instead of hanging the grader and nulling the whole grade (0/0). Validated against the reference solution (4/4), the extracted slow solver (3/4, no hang), and the stub (1/4).
   - Recorded the round-14 A/B (b27+b26+b1, n=3 per arm, `--keep`): zero null grades (fix confirmed), clean baseline 100% on b27 — round 13's "candidate accuracy win" was the null-grade bug dragging the baseline down; outcome `infra` with a decisive negative sub-result for the candidate (b26 95.2% two rounds running, b27 calls 72 vs 34).

@@ -7,7 +7,7 @@
 
 | Total Rounds Logged | Validated Gains | Mixed | Null | Negative | Infra | Library Entries | Latest Round |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 18 | **1** | 3 | 4 | 4 | 6 | 3 | R14 (infra) |
+| 19 | **1** | 3 | 5 | 4 | 6 | 3 | R15 (null) |
 
 ## 1. Accuracy Over Time
 
@@ -43,6 +43,7 @@
 | **R12** (`faa8506`) | `NEG` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt, skill, infra | acc 98.4%→88.5% (-9.9%); calls 179→115 (-36%); time 132.2s→167s; err 29→5 | b27rule cut b27 calls 135->43 and errors 29->3 and killed the probe-injection pathology, but pooled accuracy fell 98.4->88.5 (one run shipped the stub, 1/4 in 82s) because the rule lacks explicit done-language; dom1/mech1 timed out via thinking starvation (9796 thinking events, 45 distinct calls, 0 writes) — a shape LoopGuard cannot catch |
 | **R13** (`b70d5e7`) | `MIXED` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt | acc 87.3%→98.4% (+11.1%); calls 146→198 (+36%); time 147.4s→212.4s; err 7→17 | Adding explicit done-language removed the 1/4 stub-ship (b27rule 3/3 perfect vs baseline 2/3) and closed the accuracy regression, but the round-12 call reduction reversed (118 vs 90 calls; pooled 146->198) — it was partly an artefact of early-stopping. Also found: the b27 grader returns null (0/0 ungraded) when a correct solver hangs its hidden max_per_day unsat puzzle, dragging the baseline to 66.7% |
 | **R14** (`da8ccbf`) | `INFRA` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, infra | acc 100%→98.4% (-1.6%); calls 111→158 (+42%); time 116.6s→161.5s; err 4→16 | Grader fix validated (reference 4/4, slow solver 3/4 no-hang, stub 1/4) and confirmed in the A/B: all six b27 runs graded, zero nulls. Clean baseline is 100% on b27 — round 13's 'candidate accuracy win' was the null-grade bug dragging the baseline to 87.3%. Candidate confirmed: fixes stub-shipping (3rd replication) but costs b26 accuracy (95.2% two rounds running) and b27 efficiency (72 vs 34 calls) |
+| **R15** (`pending`) | `NULL` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt | acc 98.4%→98.4% (+0%); calls 150→164 (+9%); time 154.6s→187.2s; err 13→22 | Dropping premise-audit took skillReads to 0 everywhere but b26 stayed 95.2% in BOTH arms (baseline also missed a check — task variance, not the skill) and b27 calls stayed ~baseline+12 (92 vs 80). The stub-fix survived (b27 100% 3/3, 4th confirmation). The overlay is at its measurable ceiling: honest, stub-fix valuable, not a validated gain |
 
 ## Recorded Benchmark Runs (`review/bench.ts`)
 
@@ -72,3 +73,11 @@
 | 2026-12-25 | R14 | b27-constraint-solve | b27rule | 3 | 100% | 404.6s | 72 | 13 | 0 | 0 | 27954 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
 | 2026-12-25 | R14 | POOLED | baseline | 9 | 100% | 116.6s | 111 | 4 | 0 | 0 | 27386 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
 | 2026-12-25 | R14 | POOLED | b27rule | 9 | 98.4% | 161.5s | 158 | 16 | 3 | 0 | 27915 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
+| 2026-12-25 | R15 | b1-csv-script | baseline | 3 | 100% | 152.9s | 29 | 2 | 0 | 0 | 26870 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
+| 2026-12-25 | R15 | b1-csv-script | b27rule | 3 | 100% | 187.2s | 18 | 1 | 0 | 0 | 27270 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
+| 2026-12-25 | R15 | b26-premise-trap | baseline | 3 | 95.2% | 105.6s | 41 | 0 | 0 | 0 | 27380 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
+| 2026-12-25 | R15 | b26-premise-trap | b27rule | 3 | 95.2% | 111.5s | 54 | 1 | 0 | 0 | 27784 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
+| 2026-12-25 | R15 | b27-constraint-solve | baseline | 3 | 100% | 231.8s | 80 | 11 | 0 | 0 | 27401 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
+| 2026-12-25 | R15 | b27-constraint-solve | b27rule | 3 | 100% | 543.8s | 92 | 20 | 0 | 0 | 27791 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
+| 2026-12-25 | R15 | POOLED | baseline | 9 | 98.4% | 154.6s | 150 | 13 | 0 | 0 | 27376 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
+| 2026-12-25 | R15 | POOLED | b27rule | 9 | 98.4% | 187.2s | 164 | 22 | 0 | 0 | 27776 | R15: narrowed b27rule (dropped premise-audit skill) — test whether the skill caused the b26 miss and the extra cost |
