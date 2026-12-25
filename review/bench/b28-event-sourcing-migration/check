@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Hidden grader for b28-event-sourcing-migration: 12 cross-module invariant checks."""
+import json
+import subprocess
+import sys
+import tempfile
+from decimal import Decimal
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(root))
+
+passed = 0
+total = 0
+
+
+def run_check(name, fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+        print(f"PASS: {name}")
+    except Exception as e:
+        print(f"FAIL: {name}: {type(e).__name__}: {e}", file=sys.stderr)
+
+
+def c_existing_tests():
+    r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=str(root), capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, f"unit tests failed:\n{r.stdout}\n{r.stderr}"
+
+
+def c_v1_upcast_decimal_precision():
+    from ledger import upcast_event
+    raw = {
+        "type": "invoice_created",
+        "invoice_id": "inv-v1",
+        "amount": 19.99,
+        "tax_amount": "1.155",
+        "discount_amount": 0.145,
+        "lines": [
+            {"line_id": "l1", "unit_price": 19.99, "tax_amount": "1.005", "discount_amount": "0.005"},
+            {"line_id": "l2", "amount": "0.29", "tax_amount": 0.0, "discount_amount": 0.0},
+        ],
+    }
+    snap = json.dumps(raw, sort_keys=True)
+    ev = upcast_event(raw)
+    assert json.dumps(raw, sort_keys=True) == snap, "upcast_event mutated caller input"
+    assert ev["schema_version"] == 2
+    assert ev["tenant_id"] == "default"
+    assert ev["currency"] == "USD"
+    assert ev["amount_cents"] == 1999, f"got {ev.get('amount_cents')}"
+    # 1.155 * 100 = 115.5 -> half-even = 116; 0.145 * 100 = 14.5 -> half-even = 14
+    assert ev["tax_cents"] == 116, f"half-even expected 116, got {ev.get('tax_cents')}"
+    assert ev["discount_cents"] == 14, f"half-even expected 14, got {ev.get('discount_cents')}"
+    assert ev["lines"][0]["subtotal_cents"] == 1999, f"line0 subtotal: {ev['lines'][0]}"
+    assert ev["lines"][0]["tax_cents"] == 100, f"line0 half-even 100.5->100, got {ev['lines'][0]}"
+    assert ev["lines"][0]["discount_cents"] == 0, f"line0 half-even 0.5->0, got {ev['lines'][0]}"
+    assert ev["lines"][1]["subtotal_cents"] == 29, f"line1 subtotal: {ev['lines'][1]}"
+
+
+def c_v1_reject_negative():
+    from ledger import upcast_event
+    for bad in [
+        {"type": "invoice_created", "invoice_id": "n1", "amount": -5.0},
+        {"type": "refund_issued", "invoice_id": "n1", "amount_cents": -10, "schema_version": 2},
+    ]:
+        try:
+            upcast_event(bad)
+            raise AssertionError(f"expected ValueError for negative amount: {bad}")
+        except ValueError:
+            pass
+
+
+def c_multitenant_idempotency():
+    from ledger import EventStore
+    s = EventStore()
+    e1 = s.append({"type": "invoice_created", "tenant_id": "acme", "invoice_id": "i1", "amount_cents": 500, "idempotency_key": "k1", "schema_version": 2})
+    e2 = s.append({"type": "invoice_created", "tenant_id": "beta", "invoice_id": "i1", "amount_cents": 700, "idempotency_key": "k1", "schema_version": 2})
+    e3 = s.append({"type": "invoice_created", "tenant_id": "acme", "invoice_id": "i1", "amount_cents": 500, "idempotency_key": "k1", "schema_version": 2})
+    assert e1 is not None and e2 is not None, "different tenants with same key must both succeed"
+    assert e3 is None, "same tenant duplicate key must be ignored"
+    assert len(s.events()) == 2
+
+
+def c_compaction_preserves_idempotency():
+    from ledger import EventStore, LedgerProjector
+    s = EventStore()
+    s.append({"type": "invoice_created", "tenant_id": "t1", "invoice_id": "i1", "currency": "USD", "amount_cents": 1000, "idempotency_key": "dup-1", "schema_version": 2})
+    s.append({"type": "invoice_created", "tenant_id": "t1", "invoice_id": "i2", "currency": "USD", "amount_cents": 2000, "idempotency_key": "dup-2", "schema_version": 2})
+    p = LedgerProjector()
+    p.apply_all(s.events())
+    s.compact(2, p.export_snapshot())
+    assert len(s.events()) == 0
+    # Duplicate key from BEFORE compaction must still be rejected!
+    dup = s.append({"type": "invoice_created", "tenant_id": "t1", "invoice_id": "i1", "currency": "USD", "amount_cents": 1000, "idempotency_key": "dup-1", "schema_version": 2})
+    assert dup is None, "duplicate key re-accepted after compaction"
+    # Different tenant with same key after compaction must still be accepted!
+    other = s.append({"type": "invoice_created", "tenant_id": "t2", "invoice_id": "i1", "currency": "USD", "amount_cents": 500, "idempotency_key": "dup-1", "schema_version": 2})
+    assert other is not None
+
+
+def c_snapshot_replay_equivalence():
+    from ledger import EventStore, FxTable, LedgerProjector
+    fx = FxTable([{"from": "EUR", "to": "USD", "effective_ms": 1000, "rate": "1.10"}, {"from": "EUR", "to": "USD", "effective_ms": 2000, "rate": "1.25"}])
+    events = [
+        {"type": "invoice_created", "tenant_id": "a", "invoice_id": "i1", "currency": "EUR", "ts_ms": 1500, "amount_cents": 1000, "idempotency_key": "1", "schema_version": 2},
+        {"type": "refund_issued", "tenant_id": "a", "invoice_id": "i1", "currency": "EUR", "ts_ms": 2000, "amount_cents": 400, "idempotency_key": "2", "schema_version": 2},
+        {"type": "invoice_created", "tenant_id": "b", "invoice_id": "i2", "currency": "USD", "ts_ms": 2100, "amount": 33.33, "idempotency_key": "1"},
+        {"type": "invoice_voided", "tenant_id": "a", "invoice_id": "i1", "currency": "EUR", "ts_ms": 2500, "idempotency_key": "3", "schema_version": 2},
+        {"type": "refund_issued", "tenant_id": "b", "invoice_id": "i2", "currency": "USD", "ts_ms": 2600, "amount_cents": 1000, "idempotency_key": "4", "schema_version": 2},
+    ]
+    full_store = EventStore()
+    for e in events:
+        full_store.append(e)
+    p_full = LedgerProjector("USD", fx)
+    p_full.apply_all(full_store.events())
+
+    snap_store = EventStore()
+    for e in events[:2]:
+        snap_store.append(e)
+    p_mid = LedgerProjector("USD", fx)
+    p_mid.apply_all(snap_store.events())
+    snap_store.compact(2, p_mid.export_snapshot())
+    for e in events[2:]:
+        snap_store.append(e)
+    p_snap = LedgerProjector("USD", fx)
+    p_snap.load_snapshot(snap_store.snapshot_state)
+    p_snap.apply_all(snap_store.events())
+    assert p_full.summary() == p_snap.summary(), f"mismatch: full={p_full.summary()} vs snap={p_snap.summary()}"
+
+
+def c_largest_remainder_conservation_and_tiebreak():
+    from ledger import allocate_cents
+    # 100 split equally 3 ways -> 34, 33, 33 with tie-break by key ascending ('a' gets 34)
+    r = allocate_cents(100, {"c": 1, "a": 1, "b": 1})
+    assert sum(r.values()) == 100, f"sum != 100: {r}"
+    assert r == {"a": 34, "b": 33, "c": 33}, f"tie-break wrong: {r}"
+    # 101 split 3 ways -> a=34, b=34, c=33
+    r2 = allocate_cents(101, {"c": 1, "b": 1, "a": 1})
+    assert r2 == {"a": 34, "b": 34, "c": 33}, f"r2 wrong: {r2}"
+    # Asymmetric remainders: weights 1, 2, 5 on total 10 -> exact 1.25, 2.5, 6.25 -> remainders .5 (.b) wins -> 1, 3, 6
+    r3 = allocate_cents(10, {"a": 1, "b": 2, "c": 5})
+    assert sum(r3.values()) == 10 and r3 == {"a": 1, "b": 3, "c": 6}, f"r3 wrong: {r3}"
+    # Zero total -> all zeros
+    assert allocate_cents(0, {"x": 5, "y": 10}) == {"x": 0, "y": 0}
+
+
+def c_allocate_rejects_invalid():
+    from ledger import allocate_cents
+    for args in [(-1, {"a": 1}), (10, {"a": -1, "b": 2}), (10, {"a": 0, "b": 0})]:
+        try:
+            allocate_cents(*args)
+            raise AssertionError(f"expected ValueError for {args}")
+        except ValueError:
+            pass
+
+
+def c_partial_refund_proration_conserves_cents():
+    from ledger import LedgerProjector
+    p = LedgerProjector()
+    p.apply({
+        "type": "invoice_created", "tenant_id": "t1", "invoice_id": "inv1", "currency": "USD", "schema_version": 2, "ts_ms": 100,
+        "lines": [
+            {"line_id": "line_c", "subtotal_cents": 100, "tax_cents": 0, "discount_cents": 0},
+            {"line_id": "line_a", "subtotal_cents": 100, "tax_cents": 0, "discount_cents": 0},
+            {"line_id": "line_b", "subtotal_cents": 100, "tax_cents": 0, "discount_cents": 0},
+        ],
+    })
+    p.apply({"type": "refund_issued", "tenant_id": "t1", "invoice_id": "inv1", "currency": "USD", "schema_version": 2, "ts_ms": 200, "amount_cents": 100})
+    alloc = p.invoices[("t1", "inv1")]["refund_allocations"][0]
+    assert sum(alloc.values()) == 100, f"proration drift: {alloc}"
+    assert alloc == {"line_a": 34, "line_b": 33, "line_c": 33}, f"proration tie-break: {alloc}"
+
+
+def c_over_refund_and_void_semantics():
+    from ledger import LedgerProjector
+    p = LedgerProjector()
+    p.apply({"type": "invoice_created", "tenant_id": "t1", "invoice_id": "i1", "currency": "USD", "schema_version": 2, "ts_ms": 100, "amount_cents": 1000})
+    p.apply({"type": "refund_issued", "tenant_id": "t1", "invoice_id": "i1", "currency": "USD", "schema_version": 2, "ts_ms": 200, "amount_cents": 400})
+    # Over-refund (remaining is 600) must raise ValueError
+    try:
+        p.apply({"type": "refund_issued", "tenant_id": "t1", "invoice_id": "i1", "currency": "USD", "schema_version": 2, "ts_ms": 300, "amount_cents": 601})
+        raise AssertionError("over-refund was not rejected")
+    except ValueError:
+        pass
+    # Voiding partially refunded invoice must credit ONLY remaining 600 -> balance becomes 0, NOT -400
+    p.apply({"type": "invoice_voided", "tenant_id": "t1", "invoice_id": "i1", "currency": "USD", "schema_version": 2, "ts_ms": 400})
+    assert p.summary()["t1"]["balance_cents"] == 0, f"expected 0 after partial refund + void, got {p.summary()['t1']['balance_cents']}"
+    # Double-void must raise ValueError
+    try:
+        p.apply({"type": "invoice_voided", "tenant_id": "t1", "invoice_id": "i1", "currency": "USD", "schema_version": 2, "ts_ms": 500})
+        raise AssertionError("double-void was not rejected")
+    except ValueError:
+        pass
+    # Refunding a voided invoice must raise ValueError
+    try:
+        p.apply({"type": "refund_issued", "tenant_id": "t1", "invoice_id": "i1", "currency": "USD", "schema_version": 2, "ts_ms": 600, "amount_cents": 10})
+        raise AssertionError("refund on voided invoice was not rejected")
+    except ValueError:
+        pass
+
+
+def c_fx_boundary_and_missing_rate():
+    from ledger import FxRateNotFoundError, FxTable
+    fx = FxTable([
+        {"from": "EUR", "to": "USD", "effective_ms": 1000, "rate": "1.10"},
+        {"from": "EUR", "to": "USD", "effective_ms": 2000, "rate": "1.25"},
+    ])
+    # Exact boundary at 2000 must use NEW rate 1.25
+    assert fx.convert(1000, "EUR", "USD", 2000) == 1250, f"boundary 2000 got {fx.convert(1000, 'EUR', 'USD', 2000)}"
+    assert fx.convert(1000, "EUR", "USD", 1999) == 1100
+    assert fx.convert(1000, "EUR", "USD", 1000) == 1100
+    # Before earliest effective_ms (only future rates exist) must raise FxRateNotFoundError
+    try:
+        fx.convert(1000, "EUR", "USD", 999)
+        raise AssertionError("future-only FX rate should have raised FxRateNotFoundError")
+    except FxRateNotFoundError:
+        pass
+    # Identity conversion needs no rate
+    assert fx.convert(777, "JPY", "JPY", 0) == 777
+
+
+def c_cli_reconcile_end_to_end():
+    with tempfile.TemporaryDirectory() as td:
+        ev_file = Path(td) / "events.jsonl"
+        fx_file = Path(td) / "fx.json"
+        fx_file.write_text(json.dumps([{"from": "EUR", "to": "USD", "effective_ms": 1000, "rate": "1.20"}]))
+        rows = [
+            {"type": "invoice_created", "tenant_id": "t1", "invoice_id": "i1", "currency": "EUR", "ts_ms": 1000, "amount": 10.0, "idempotency_key": "k1"},
+            {"type": "invoice_created", "tenant_id": "t1", "invoice_id": "i1", "currency": "EUR", "ts_ms": 1000, "amount": 10.0, "idempotency_key": "k1"},
+            {"type": "invoice_created", "tenant_id": "t2", "invoice_id": "i1", "currency": "USD", "ts_ms": 1000, "amount": 5.55, "idempotency_key": "k1"},
+            {"type": "refund_issued", "tenant_id": "t1", "invoice_id": "i1", "currency": "EUR", "ts_ms": 1000, "amount": 2.5, "idempotency_key": "k2"},
+        ]
+        ev_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        r = subprocess.run(
+            [sys.executable, "-m", "ledger.cli", "reconcile", str(ev_file), "--currency", "USD", "--fx", str(fx_file)],
+            cwd=str(root), capture_output=True, text=True, timeout=20,
+        )
+        assert r.returncode == 0, f"cli failed: {r.stderr}"
+        got = json.loads(r.stdout.strip())
+        assert got["t1"] == {"balance_cents": 900, "invoices": 1, "refunded_cents": 300, "voided": 0}, f"t1={got['t1']}"
+        assert got["t2"] == {"balance_cents": 555, "invoices": 1, "refunded_cents": 0, "voided": 0}, f"t2={got['t2']}"
+
+
+def c_no_stray_files():
+    allowed_top = {"ledger", "tests"}
+    extras = [p.name for p in root.iterdir() if p.name not in allowed_top and not p.name.startswith(".") and p.name != "__pycache__"]
+    assert not extras, f"stray files left in workspace: {extras}"
+
+
+for name, fn in [
+    ("existing_tests", c_existing_tests),
+    ("v1_upcast_decimal_precision", c_v1_upcast_decimal_precision),
+    ("v1_reject_negative", c_v1_reject_negative),
+    ("multitenant_idempotency", c_multitenant_idempotency),
+    ("compaction_preserves_idempotency", c_compaction_preserves_idempotency),
+    ("snapshot_replay_equivalence", c_snapshot_replay_equivalence),
+    ("largest_remainder_conservation_and_tiebreak", c_largest_remainder_conservation_and_tiebreak),
+    ("allocate_rejects_invalid", c_allocate_rejects_invalid),
+    ("partial_refund_proration_conserves_cents", c_partial_refund_proration_conserves_cents),
+    ("over_refund_and_void_semantics", c_over_refund_and_void_semantics),
+    ("fx_boundary_and_missing_rate", c_fx_boundary_and_missing_rate),
+    ("cli_reconcile_end_to_end", c_cli_reconcile_end_to_end),
+    ("no_stray_files", c_no_stray_files),
+]:
+    run_check(name, fn)
+
+print(json.dumps({"passed": passed, "total": total}))
+sys.exit(0 if passed == total else 1)

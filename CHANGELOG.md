@@ -7,6 +7,10 @@ Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual 
 ## [Unreleased]
 
 ### Added
+- **Editor thinking-starvation fix, parallel `--suite hard` bench & multi-file hard tasks (2026-12-25):**
+  - Added `config.editorThinkingLevel` (default `"low"`) passed to `makeEditorAgent` and `runPi --thinking`, plus `LoopGuard.commitNudge` (live RPC `steer` after 25 calls or 40% of editor budget with zero harness writes) to fix Round 12's thinking-starvation timeout and Round 10's orientation spiral.
+  - Upgraded `review/bench.ts` to execute interleaved runs concurrently up to `config.concurrency` (`--concurrency N`, cutting 18-run cloud benchmarks ~3–4× faster) and added `--suite hard|core|all` filtering via `task.json`.
+  - Tagged `b15-patch-apply` and `b27-constraint-solve` as `"suite": "hard"` and added two new multi-file hard benchmark tasks with two-way validated graders: `b28-event-sourcing-migration` (Python 8-file event-sourced ledger: buggy 2/13, ref 13/13) and `b29-go-dag-scheduler` (Go concurrent DAG scheduler under `-race`: buggy 0/8 with data race, ref 8/8).
 - **Round 15 review artifacts (2026-12-25):**
   - Narrowed `review/overlays/b27rule/` to `APPEND_SYSTEM.md` only (dropped the premise-audit skill; its validated core is carried by the prompt paragraph).
   - Recorded the round-15 A/B (b27+b26+b1, n=3 per arm, `--keep`): a null that closed a question — the skill was NOT the b26 cause (the baseline also missed a check; task variance), and dropping it did not recover the efficiency cost (it lives in the verification paragraphs). The stub-fix survived (4th confirmation); outcome `null`.

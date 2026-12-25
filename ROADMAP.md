@@ -33,14 +33,25 @@ This roadmap sequences the work across six milestones so the `autotune-loop` adv
 - [x] Zero-dependency SVG chart & scorecard generator (`review/report.ts` → `review/charts/*.svg` + `review/PROGRESS.md`) with annotated "why" inflection points.
 - [x] Clean benchmark-language leak from `review/overlays/shipwhen/overlay.json`.
 
-### M2 — Mechanism Editor Reliability & Isolation *(implemented; live bench validation next)*
+### M2 — Mechanism Editor Reliability & Isolation *(all src fixes shipped; live extension win next)*
 *Goal: make the mechanism editor reliably write extensions that actually fire and help on real rollouts.*
 - [x] **Live repeat-call loop breaker:** `src/loopguard.ts` + RPC `runPiRpc()` monitors editor tool calls in real time and sends `steer` → `abort` when identical calls repeat (breaks Round 11's 270× grep loop).
+- [x] **Thinking-starvation & orientation-budget fix (Round 12 finding):** `config.editorThinkingLevel` defaults to `"low"` (`makeEditorAgent` + `runPi --thinking`), and `LoopGuard.commitNudge` sends a live RPC `steer` if an editor spends 25 calls or 40% of its time budget without writing to `context/harness/`.
 - [x] **Sandbox editor sessions:** `Job.editor()` and `Job.reflect()` now run inside bubblewrap (`src/sandbox.ts`) alongside workers.
 - [x] **Trigger-grounding check in `extcheck.ts`:** `.check.json` supports `rollout_evidence: string[]` verified directly against the reference rollout before executing Pi, preventing dead-code extensions (Round 10 addendum 2).
-- [ ] **First validated extension gain:** ship an extension produced by `/learn` that fires in probes and beats baseline on `b27` or a new hard task (`n >= 3`).
+- [ ] **First validated extension gain:** ship an extension produced by `/learn` that fires in probes and beats baseline on a `--suite hard` task (`n >= 3`).
 
-### M3 — Full Pi Platform Leverage (`sdk`, `rpc`, tools, skills, templates, settings) *(core implemented; live validation next)*
+### M3 — Unsaturated Hard Benchmarks & Fast Parallel Bench *(pulled forward ahead of live ablations)*
+*Goal: eliminate 70-minute serial benches and the 98–100% saturation ceiling so M2/M4/M5 improvements have real statistical power (`p < 0.05`).*
+- [x] **Parallel benchmark execution (`review/bench.ts`):** run interleaved arms concurrently up to `config.concurrency` (`--concurrency N`, default 4 for cloud / 1 for local), cutting 18-run A/Bs ~3–4× faster.
+- [x] **Suite tagging (`--suite hard|core|all`):** `task.json` `"suite": "hard" | "core"` separates headroom tasks (`b15`, `b27`, `b28`, `b29`) from saturated regression smoke checks.
+- [x] **Multi-file Python & Go hard tasks (two-way validated):**
+  - `b28-event-sourcing-migration` (8-file Python event-sourced billing/FX/proration/compaction ledger; buggy 2/13, reference 13/13).
+  - `b29-go-dag-scheduler` (5-file Go concurrent DAG scheduler under `go test -race`; buggy 0/8 with data race, reference 8/8).
+- [ ] **Calibrate `b28` & `b29` bare-model scores (`n >= 3`)** and add 1–2 more 40–75% multi-turn / TypeScript tasks as needed.
+- [ ] **Multi-turn RPC session benchmark:** real recorded session replayed turn-by-turn (`--session`) against hidden checks.
+
+### M4 — Full Pi Platform Leverage (`sdk`, `rpc`, tools, skills, templates, settings) *(core implemented; live validation on `--suite hard` next)*
 *Goal: use the full Pi runtime surface documented at `docs.earendil.com/pi/latest/{sdk,rpc,extensions,codemode,prompt-templates,settings}`.*
 - [x] **Turn-by-turn RPC session replay:** `src/pi.ts` (`runPiRpc`) + `src/tasks.ts` (`Task.turns`) replay multi-turn sessions sequentially (`prompt` → `agent_settled` → next turn) over strict-LF RPC instead of flattening into one prompt.
 - [ ] **End-to-end live `--session` validation + session branching (`fork`)** for targeted divergence probes.
@@ -51,20 +62,13 @@ This roadmap sequences the work across six milestones so the `autotune-loop` adv
 - [x] **Full Pi docs in editor context:** expanded `REFERENCE_DOCS` (`src/extcheck.ts`) to `extensions.md`, `sdk.md`, `rpc.md`, `codemode.md`, `compaction.md`, `prompt-templates.md`, `skills.md`, `settings.md`, `message-types.md`.
 - [ ] **In-process SDK canary & RPC `export_html` trajectory reports** (optional acceleration & rich HTML trace exports).
 
-### M4 — Harness² Paper Parity (`arXiv:2610.14224v1`) *(engine implemented; live bench validation next)*
+### M5 — Harness² Paper Parity (`arXiv:2610.14224v1`) *(engine implemented; live bench validation on `--suite hard` next)*
 *Goal: close every deliberate deviation from the paper that drives its +3–12 pt open-world gains.*
 - [x] **Task-level recursion `k > 1` (`--k`, `--mode parallel|sequential`):**
   - *Parallel mode:* `k` independent composers + **anonymized selector** (`prompts/select.md`, hash-ordered `candidate_A`/`candidate_B`, paper §2.2).
   - *Sequential mode:* `k` chained Propose → Probe → Compose steps carrying accumulated history forward with early stop on `KEEP_BASE`.
 - [x] **Multi-run probes (`--probes N`):** runs multiple reference and candidate probes per task to mitigate single-run outcome variability (Paper App. E.6).
-- [ ] **Live `k > 1` ablation on unsaturated tasks** proving parallel/sequential recursion lift over `k = 1`.
-
-### M5 — Unsaturated Open-World & Multi-Turn Benchmarks
-*Goal: build evaluation tasks where the bare model scores ~40–75%, giving real statistical power (`p < 0.05`) to measure accuracy gains.*
-- [ ] **Diagnose why existing tasks saturate:** audit `b1`–`b27`; retire or tag saturated smoke tasks separately from headroom tasks (`--suite core|hard|all`).
-- [ ] **Open-world multi-file & multi-step tasks** (WorkBuddy-Bench / JobBench / LAB shapes): cross-repo migrations, ambiguous/conflicting specs requiring iterative discovery, long-horizon debugging with real tool chains, and multi-language workspaces (Go, Rust, TypeScript, Python).
-- [ ] **Multi-turn RPC session benchmarks:** real recorded sessions with user corrections/steers replayed turn-by-turn with hidden checks.
-- [ ] **Calibrate every new task first:** target 40–75% bare-model score across `n >= 3` runs before using it for harness A/Bs.
+- [ ] **Live `k > 1` ablation on `--suite hard` tasks** proving parallel/sequential recursion lift over `k = 1`.
 
 ### M6 — Release `0.2.0`
 - [ ] Replicated, statistically significant accuracy and/or efficiency gain on the unsaturated hard benchmark suite (`n >= 5`, `p < 0.05`, no regressions on core suite).

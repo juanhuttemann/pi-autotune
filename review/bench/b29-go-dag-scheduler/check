@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Hidden grader for b29-go-dag-scheduler: copies hidden Go race/concurrency tests and runs go test -race."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+
+HIDDEN_TEST = r'''package dagsched
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type fakeClock struct {
+	mu     sync.Mutex
+	sleeps []time.Duration
+	block  bool
+}
+
+func (c *fakeClock) Now() time.Time { return time.Unix(0, 0) }
+func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.mu.Lock()
+	c.sleeps = append(c.sleeps, d)
+	block := c.block
+	c.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
+
+func TestHidden_CycleCanonicalAndSelfLoop(t *testing.T) {
+	// Execution edges: c -> a -> b -> c  (i.e. a depends on c, b depends on a, c depends on b)
+	// Canonical rotation starts at smallest node "a": ["a", "b", "c", "a"]
+	err := Validate([]Task{
+		{ID: "c", Deps: []string{"b"}},
+		{ID: "a", Deps: []string{"c"}},
+		{ID: "b", Deps: []string{"a"}},
+	})
+	var ce *CycleError
+	if !errors.As(err, &ce) {
+		t.Fatalf("expected *CycleError, got %T (%v)", err, err)
+	}
+	want := []string{"a", "b", "c", "a"}
+	if !reflect.DeepEqual(ce.Path, want) {
+		t.Fatalf("expected canonical cycle %v, got %v", want, ce.Path)
+	}
+
+	// Self-loop x -> x
+	err2 := Validate([]Task{{ID: "x", Deps: []string{"x"}}})
+	var ce2 *CycleError
+	if !errors.As(err2, &ce2) {
+		t.Fatalf("expected *CycleError for self-loop, got %T (%v)", err2, err2)
+	}
+	if !reflect.DeepEqual(ce2.Path, []string{"x", "x"}) {
+		t.Fatalf("expected [x x], got %v", ce2.Path)
+	}
+}
+
+func TestHidden_PriorityAndTieBreak(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	mk := func(id string, prio int, deps ...string) Task {
+		return Task{
+			ID: id, Priority: prio, Deps: deps,
+			Run: func(ctx context.Context) error {
+				mu.Lock()
+				order = append(order, id)
+				mu.Unlock()
+				return nil
+			},
+		}
+	}
+	tasks := []Task{
+		mk("low", 1),
+		mk("high_b", 10),
+		mk("high_a", 10),
+		mk("mid", 5),
+		mk("after", 100, "low", "mid"),
+	}
+	res, err := Execute(context.Background(), tasks, Config{MaxConcurrency: 1})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"high_a", "high_b", "mid", "low", "after"}
+	if !reflect.DeepEqual(order, want) {
+		t.Fatalf("expected dispatch order %v, got %v", want, order)
+	}
+	for idx, id := range want {
+		if res[id].StartedOrder != idx+1 {
+			t.Fatalf("task %s StartedOrder=%d want %d", id, res[id].StartedOrder, idx+1)
+		}
+	}
+}
+
+func TestHidden_ConcurrencyLimitAndDiamondNoDeadlock(t *testing.T) {
+	var cur, peak int32
+	work := func(ctx context.Context) error {
+		n := atomic.AddInt32(&cur, 1)
+		for {
+			p := atomic.LoadInt32(&peak)
+			if n <= p || atomic.CompareAndSwapInt32(&peak, p, n) {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+		atomic.AddInt32(&cur, -1)
+		return nil
+	}
+	tasks := []Task{
+		{ID: "root", Run: work},
+		{ID: "b1", Deps: []string{"root"}, Run: work},
+		{ID: "b2", Deps: []string{"root"}, Run: work},
+		{ID: "b3", Deps: []string{"root"}, Run: work},
+		{ID: "b4", Deps: []string{"root"}, Run: work},
+		{ID: "join", Deps: []string{"b1", "b2", "b3", "b4"}, Run: work},
+	}
+	res, err := Execute(context.Background(), tasks, Config{MaxConcurrency: 2})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if peak > 2 {
+		t.Fatalf("concurrency limit exceeded: peak=%d > 2", peak)
+	}
+	if peak < 2 {
+		t.Fatalf("expected parallelism of 2, saw peak=%d", peak)
+	}
+	if res["join"].Status != StatusSucceeded {
+		t.Fatalf("join failed: %+v", res["join"])
+	}
+}
+
+func TestHidden_ContinueOnErrorTransitiveSkip(t *testing.T) {
+	failErr := errors.New("boom")
+	tasks := []Task{
+		{ID: "bad", Run: func(ctx context.Context) error { return failErr }},
+		{ID: "child", Deps: []string{"bad"}, Run: func(ctx context.Context) error { t.Error("child should not run"); return nil }},
+		{ID: "grandchild", Deps: []string{"child"}, Run: func(ctx context.Context) error { t.Error("grandchild should not run"); return nil }},
+		{ID: "ok1", Run: func(ctx context.Context) error { return nil }},
+		{ID: "ok2", Deps: []string{"ok1"}, Run: func(ctx context.Context) error { return nil }},
+	}
+	res, err := Execute(context.Background(), tasks, Config{MaxConcurrency: 2, Mode: ModeContinueOnError})
+	if err != nil {
+		t.Fatalf("unexpected validation err: %v", err)
+	}
+	if res["bad"].Status != StatusFailed {
+		t.Fatalf("bad status=%s", res["bad"].Status)
+	}
+	for _, id := range []string{"child", "grandchild"} {
+		if res[id].Status != StatusSkipped || res[id].StartedOrder != 0 || res[id].Attempts != 0 {
+			t.Fatalf("%s expected skipped/0/0, got %+v", id, res[id])
+		}
+	}
+	for _, id := range []string{"ok1", "ok2"} {
+		if res[id].Status != StatusSucceeded {
+			t.Fatalf("%s expected succeeded, got %+v", id, res[id])
+		}
+	}
+}
+
+func TestHidden_FailFastCancelsInFlightAndSkipsPending(t *testing.T) {
+	started := make(chan struct{})
+	var sawCancel atomic.Bool
+	tasks := []Task{
+		{ID: "slow", Priority: 10, Run: func(ctx context.Context) error {
+			close(started)
+			select {
+			case <-ctx.Done():
+				sawCancel.Store(true)
+				return ctx.Err()
+			case <-time.After(3 * time.Second):
+				return nil
+			}
+		}},
+		{ID: "fast_fail", Priority: 5, Run: func(ctx context.Context) error {
+			<-started
+			return errors.New("fail now")
+		}},
+		{ID: "downstream", Deps: []string{"slow"}, Run: func(ctx context.Context) error {
+			return nil
+		}},
+	}
+	t0 := time.Now()
+	res, err := Execute(context.Background(), tasks, Config{MaxConcurrency: 2, Mode: ModeFailFast})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if time.Since(t0) > 1*time.Second {
+		t.Fatalf("FailFast did not cancel slow sibling promptly (%v)", time.Since(t0))
+	}
+	if !sawCancel.Load() || res["slow"].Status != StatusCanceled {
+		t.Fatalf("slow should be canceled, got %+v (sawCancel=%v)", res["slow"], sawCancel.Load())
+	}
+	if res["fast_fail"].Status != StatusFailed {
+		t.Fatalf("fast_fail expected failed, got %+v", res["fast_fail"])
+	}
+	if res["downstream"].Status != StatusSkipped {
+		t.Fatalf("downstream expected skipped, got %+v", res["downstream"])
+	}
+}
+
+func TestHidden_ExponentialBackoffAndCancelDuringRetry(t *testing.T) {
+	clk := &fakeClock{}
+	var tries int32
+	tasks := []Task{
+		{ID: "flaky", MaxRetries: 3, Run: func(ctx context.Context) error {
+			if atomic.AddInt32(&tries, 1) < 4 {
+				return errors.New("temp")
+			}
+			return nil
+		}},
+	}
+	res, err := Execute(context.Background(), tasks, Config{MaxConcurrency: 1, BaseBackoff: 10 * time.Millisecond, Clock: clk})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if res["flaky"].Status != StatusSucceeded || res["flaky"].Attempts != 4 {
+		t.Fatalf("expected succeeded after 4 attempts, got %+v", res["flaky"])
+	}
+	wantSleeps := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond}
+	if !reflect.DeepEqual(clk.sleeps, wantSleeps) {
+		t.Fatalf("expected exponential backoff %v, got %v", wantSleeps, clk.sleeps)
+	}
+
+	// Cancel during backoff must abort immediately without starting attempt 2.
+	ctx, cancel := context.WithCancel(context.Background())
+	clk2 := &fakeClock{block: true}
+	var tries2 int32
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+	}()
+	t0 := time.Now()
+	res2, err := Execute(ctx, []Task{
+		{ID: "retry_cancel", MaxRetries: 5, Run: func(ctx context.Context) error {
+			atomic.AddInt32(&tries2, 1)
+			return errors.New("fail")
+		}},
+	}, Config{MaxConcurrency: 1, BaseBackoff: 10 * time.Second, Clock: clk2})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if time.Since(t0) > 1*time.Second {
+		t.Fatalf("retry backoff ignored ctx cancel (%v)", time.Since(t0))
+	}
+	if res2["retry_cancel"].Status != StatusCanceled || res2["retry_cancel"].Attempts != 1 {
+		t.Fatalf("expected canceled/1 attempt, got %+v", res2["retry_cancel"])
+	}
+}
+
+func TestHidden_RealClockRespectsCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	t0 := time.Now()
+	err := (RealClock{}).Sleep(ctx, 5*time.Second)
+	if err == nil || time.Since(t0) > 500*time.Millisecond {
+		t.Fatalf("RealClock.Sleep did not respect canceled context (err=%v, dt=%v)", err, time.Since(t0))
+	}
+}
+'''
+
+with tempfile.TemporaryDirectory(prefix="b29-check-") as td:
+    dst = Path(td) / "ws"
+    shutil.copytree(root, dst)
+    (dst / "hidden_check_test.go").write_text(HIDDEN_TEST, encoding="utf-8")
+    env = dict(os.environ)
+    env["PATH"] = f"/home/xh/.local/go/bin:{env.get('PATH', '')}"
+    r = subprocess.run(
+        ["go", "test", "-v", "-race", "-count=1", "-timeout", "45s", "./..."],
+        cwd=str(dst), env=env, capture_output=True, text=True, timeout=60,
+    )
+    out = r.stdout + "\n" + r.stderr
+    # Count the 7 hidden tests + verify existing tests didn't fail + zero data race
+    hidden_names = [
+        "TestHidden_CycleCanonicalAndSelfLoop",
+        "TestHidden_PriorityAndTieBreak",
+        "TestHidden_ConcurrencyLimitAndDiamondNoDeadlock",
+        "TestHidden_ContinueOnErrorTransitiveSkip",
+        "TestHidden_FailFastCancelsInFlightAndSkipsPending",
+        "TestHidden_ExponentialBackoffAndCancelDuringRetry",
+        "TestHidden_RealClockRespectsCancel",
+    ]
+    has_race = "WARNING: DATA RACE" in out
+    passed = 0
+    total = len(hidden_names) + 1  # +1 for race-free overall build/pass
+    for name in hidden_names:
+        if re.search(rf"--- PASS: {name}\b", out):
+            passed += 1
+            print(f"PASS: {name}")
+        else:
+            print(f"FAIL: {name}", file=sys.stderr)
+    if r.returncode == 0 and not has_race:
+        passed += 1
+        print("PASS: race_free_all_tests")
+    else:
+        print(f"FAIL: race_free_all_tests (rc={r.returncode}, race={has_race})", file=sys.stderr)
+        print(out[-1500:], file=sys.stderr)
+    print(json.dumps({"passed": passed, "total": total}))
+    sys.exit(0 if passed == total else 1)

@@ -31,6 +31,8 @@ export interface PiRun {
 	 */
 	turns?: string[];
 	model: string; // provider/model
+	/** Optional Pi thinking level override (`--thinking <level>`). */
+	thinking?: string;
 	eventsPath: string;
 	timeoutSec: number;
 	flags?: string[];
@@ -83,6 +85,7 @@ export async function runPi(r: PiRun): Promise<PiResult> {
 		provider,
 		"--model",
 		id,
+		...(r.thinking ? ["--thinking", r.thinking] : []),
 		"--",
 		r.prompt,
 	];
@@ -119,7 +122,18 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 	const env = buildEnv(r.agentDir);
 	const [cmd, ...pre] = piCommand(r.command);
 	const [provider, id] = splitModel(r.model);
-	const args = [...pre, "--mode", "rpc", "--no-session", ...(r.flags ?? []), "--provider", provider, "--model", id];
+	const args = [
+		...pre,
+		"--mode",
+		"rpc",
+		"--no-session",
+		...(r.flags ?? []),
+		"--provider",
+		provider,
+		"--model",
+		id,
+		...(r.thinking ? ["--thinking", r.thinking] : []),
+	];
 	const [c, a] = r.sandbox ? sandboxArgs(cmd, args, r.sandbox) : [cmd, args];
 	const turns = r.turns && r.turns.length ? r.turns : [r.prompt];
 	const guard = r.loopGuard ? new LoopGuard(typeof r.loopGuard === "object" ? r.loopGuard : {}) : null;
@@ -206,7 +220,14 @@ export async function runPiRpc(r: PiRun): Promise<PiResult> {
 			} catch {
 				return;
 			}
-			// Live loop-breaker: watch assistant tool calls as they complete.
+			// Live loop-breaker & orientation-budget nudge: watch assistant tool calls + elapsed time.
+			if (guard && ev.type === "turn_start") {
+				const act = guard.checkTime();
+				if (act.kind === "steer") {
+					interventions.push(`steer: ${act.reason}`);
+					send({ id: `steer-${++reqSeq}`, type: "steer", message: act.message });
+				}
+			}
 			if (guard && ev.type === "message_end" && ev.message?.role === "assistant" && Array.isArray(ev.message.content)) {
 				for (const blk of ev.message.content) {
 					if (blk.type !== "toolCall" || !blk.name) continue;

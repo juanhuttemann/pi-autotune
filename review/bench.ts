@@ -7,6 +7,7 @@
 // Usage:
 //   node review/bench.ts [bench-dir] [--runs N] [--model provider/id]
 //     [--arms baseline,current] [--overlay name=path] [--only id,id]
+//     [--suite all|hard|core] [--concurrency N]
 //     [--round R] [--why "what changed and why"] [--keep] [--no-record]
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
@@ -48,9 +49,23 @@ for (let i = 0; i < argv.length; i++) {
 }
 const armNames = (opt("--arms", `baseline,current${Object.keys(overlayArgs).map((n) => `,${n}`).join("")}`) ?? "baseline,current").split(",");
 const only = (opt("--only", "") ?? "").split(",").filter(Boolean);
+const suite = (opt("--suite", "all") ?? "all") as "all" | "hard" | "core";
+if (!["all", "hard", "core"].includes(suite)) {
+	console.error(`unknown --suite ${suite} (use: all, hard, core)`);
+	process.exit(2);
+}
 const agentDir = process.env.PI_AGENT_DIR || join(homedir(), ".pi", "agent");
 const real: Paths = { agentDir, state: join(agentDir, "pi-autotune"), work: join(homedir(), ".cache", "pi-autotune") };
-const config = { ...loadConfig(real), piCommand: [opt("--pi", "pi") ?? "pi"] };
+const baseConfig = loadConfig(real);
+const provHint = (opt("--model") ?? baseConfig.worker ?? baseConfig.improver ?? "inference-loan/x").split("/")[0];
+const concOpt = opt("--concurrency");
+const defaultConc = baseConfig.concurrency[provHint] ?? (/^(local|ollama|vllm|lmstudio|llama)/i.test(provHint) ? 1 : 4);
+const effectiveConc = Math.max(1, concOpt ? Number(concOpt) : defaultConc);
+const config = {
+	...baseConfig,
+	concurrency: { ...baseConfig.concurrency, [provHint]: effectiveConc },
+	piCommand: [opt("--pi", "pi") ?? "pi"],
+};
 // Runs MUST go through pi with the inference-loan Qwen model unless explicitly
 // overridden — that is the calibrated worker for this repo's reviews.
 const DEFAULT_MODEL = "inference-loan/arc-inference/qwen4-35b-a3b-unlocked";
@@ -98,9 +113,11 @@ for (const arm of arms) {
 	process.exit(2);
 }
 
-const tasks = loadFolderTasks([benchDir]).filter((t) => t.check && (!only.length || only.includes(t.id)));
+const tasks = loadFolderTasks([benchDir]).filter(
+	(t) => t.check && (!only.length || only.includes(t.id)) && (suite === "all" || (t.suite ?? "core") === suite),
+);
 if (!tasks.length) {
-	console.error(`no checked tasks in ${benchDir}`);
+	console.error(`no checked tasks in ${benchDir} (suite=${suite})`);
 	process.exit(2);
 }
 
@@ -134,47 +151,55 @@ try {
 }
 
 try {
+	// Interleaved execution queue: preserves alternating arm order per round while allowing up
+	// to `effectiveConc` runs in flight (gated by Job.slot() and Limiter). Cuts 18-run cloud
+	// benchmarks from ~70 min to ~18-22 min without biasing arm ordering.
+	const queue: Array<{ task: (typeof tasks)[number]; arm: string; i: number }> = [];
 	for (const task of tasks) {
 		const byArm = new Map<string, RunRow[]>();
 		results.set(task.id, byArm);
 		for (const arm of arms) byArm.set(arm, []);
 		for (let i = 1; i <= runs; i++) {
 			const order = i % 2 ? [...arms] : [...arms].reverse();
-			for (const arm of order) {
-				const label = `${arm}_${i}`;
-				await job.execute(task, overlays[arm], label);
-				const g = job.grade(task, label);
-				const runDir = join(job.dir, "tasks", task.id, "runs", label);
-				const meta = readJson<Partial<RunMeta>>(join(runDir, "meta.json"), {});
-				const eventsFile = join(runDir, "events.jsonl");
-				const eventsText = existsSync(eventsFile) ? readFileSync(eventsFile, "utf8") : "";
-				const hasExt = extensionNames(overlays[arm]).length > 0;
-				const passed = g?.passed ?? 0;
-				const total = g?.total ?? 0;
-				const row: RunRow = {
-					arm,
-					i,
-					passed,
-					total,
-					frac: total ? passed / total : 0,
-					secs: meta.secs ?? 0,
-					skillReads: meta.skillReads ?? 0,
-					extensionFires: countExtensionFires(eventsText, meta.tools ?? {}, hasExt),
-					extensionErrors: meta.extensionErrors?.length ?? 0,
-					firstInputTokens: meta.firstInputTokens ?? null,
-					outputTokens: meta.outputTokens ?? 0,
-					leaks: meta.leaks?.length ?? 0,
-					toolCalls: meta.toolCalls ?? 0,
-					toolErrors: meta.toolErrors ?? 0,
-					requests: meta.requests ?? 0,
-					detail: g?.detail ?? "ungraded",
-					final: meta.final ?? "",
-				};
-				byArm.get(arm)!.push(row);
-				console.log(`${task.id} ${arm} #${i}: ${passed}/${total} (${row.frac ? Math.round(row.frac * 1000) / 10 : 0}%) ${row.secs}s`);
-			}
+			for (const arm of order) queue.push({ task, arm, i });
 		}
 	}
+	await Promise.all(
+		queue.map(async ({ task, arm, i }) => {
+			const label = `${arm}_${i}`;
+			await job.execute(task, overlays[arm], label);
+			const g = job.grade(task, label);
+			const runDir = join(job.dir, "tasks", task.id, "runs", label);
+			const meta = readJson<Partial<RunMeta>>(join(runDir, "meta.json"), {});
+			const eventsFile = join(runDir, "events.jsonl");
+			const eventsText = existsSync(eventsFile) ? readFileSync(eventsFile, "utf8") : "";
+			const hasExt = extensionNames(overlays[arm]).length > 0;
+			const passed = g?.passed ?? 0;
+			const total = g?.total ?? 0;
+			const row: RunRow = {
+				arm,
+				i,
+				passed,
+				total,
+				frac: total ? passed / total : 0,
+				secs: meta.secs ?? 0,
+				skillReads: meta.skillReads ?? 0,
+				extensionFires: countExtensionFires(eventsText, meta.tools ?? {}, hasExt),
+				extensionErrors: meta.extensionErrors?.length ?? 0,
+				firstInputTokens: meta.firstInputTokens ?? null,
+				outputTokens: meta.outputTokens ?? 0,
+				leaks: meta.leaks?.length ?? 0,
+				toolCalls: meta.toolCalls ?? 0,
+				toolErrors: meta.toolErrors ?? 0,
+				requests: meta.requests ?? 0,
+				detail: g?.detail ?? "ungraded",
+				final: meta.final ?? "",
+			};
+			results.get(task.id)!.get(arm)!.push(row);
+			console.log(`${task.id} ${arm} #${i}: ${passed}/${total} (${row.frac ? Math.round(row.frac * 1000) / 10 : 0}%) ${row.secs}s`);
+		}),
+	);
+	for (const byArm of results.values()) for (const rows of byArm.values()) rows.sort((a, b) => a.i - b.i);
 	if (flag("--keep")) console.log(`job records kept at ${join(root, "work", "bench")}`);
 } finally {
 	await limiter.stop();

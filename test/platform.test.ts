@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { applyOverlay, stripOwned } from "../src/agentdir.ts";
+import { applyOverlay, makeEditorAgent, stripOwned } from "../src/agentdir.ts";
 import { parseArgs } from "../src/args.ts";
 import { DEFAULTS, type Paths } from "../src/config.ts";
 import { Job, parseSelection } from "../src/engine.ts";
@@ -65,6 +65,57 @@ test("LoopGuard: steers on consecutive identical calls and aborts on persistent 
 	const ab = g.observe("bash", call);
 	assert.equal(ab.kind, "abort");
 	assert.equal(g.stats.aborted, true);
+});
+
+test("LoopGuard commitNudge steers on call or time budget with zero harness writes (Round 10 & 12 regression)", () => {
+	let now = 1000;
+	const gCalls = new LoopGuard({ commitNudge: { afterCalls: 3, afterMs: 60_000 }, now: () => now });
+	assert.equal(gCalls.observe("read", { path: "a" }).kind, "ok");
+	assert.equal(gCalls.observe("read", { path: "b" }).kind, "ok");
+	const n1 = gCalls.observe("read", { path: "c" });
+	assert.equal(n1.kind, "steer");
+	assert.match(n1.reason, /no harness write after 3 tool calls/);
+	// Only fires once.
+	assert.equal(gCalls.observe("read", { path: "d" }).kind, "ok");
+
+	// Time-based commit nudge (slow thinking starvation: few calls, long wall time).
+	now = 10_000;
+	const gTime = new LoopGuard({ commitNudge: { afterCalls: 25, afterMs: 5_000 }, now: () => now });
+	assert.equal(gTime.checkTime().kind, "ok");
+	now = 16_000;
+	const nt = gTime.checkTime();
+	assert.equal(nt.kind, "steer");
+	assert.match(nt.reason, /no harness write after 6s/);
+
+	// Once a write occurs, commit nudge never fires.
+	now = 20_000;
+	const gWritten = new LoopGuard({ commitNudge: { afterCalls: 2, afterMs: 1_000 }, now: () => now });
+	assert.equal(gWritten.observe("write", { path: "context/harness/APPEND_SYSTEM.md", content: "ok" }).kind, "ok");
+	now = 30_000;
+	assert.equal(gWritten.observe("read", { path: "x" }).kind, "ok");
+	assert.equal(gWritten.stats.hasWritten, true);
+	assert.equal(gWritten.stats.nudgeSent, false);
+});
+
+test("makeEditorAgent sets defaultThinkingLevel and folder tasks expose suite tag", () => {
+	const dst = tmp();
+	const real = tmp();
+	const root = tmp();
+	try {
+		makeEditorAgent(dst, real, "inference-loan/arc-inference/qwen4", () => {}, "low");
+		const settings = JSON.parse(readFileSync(join(dst, "settings.json"), "utf8")) as Record<string, unknown>;
+		assert.equal(settings.defaultThinkingLevel, "low");
+		const dHard = makeTask(root, "h1", "hard task\n");
+		writeFileSync(join(dHard, "task.json"), '{"suite": "hard"}\n');
+		const dCore = makeTask(root, "c1", "core task\n");
+		const loaded = loadFolderTasks([dHard, dCore]);
+		assert.equal(loaded.find((t) => t.id === "h1")?.suite, "hard");
+		assert.equal(loaded.find((t) => t.id === "c1")?.suite, "core");
+	} finally {
+		rmrf(dst);
+		rmrf(real);
+		rmrf(root);
+	}
 });
 
 test("live RPC loop-breaker intercepts a looping editor and marks LOOP_ABORTED", async () => {

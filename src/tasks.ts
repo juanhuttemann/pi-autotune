@@ -16,6 +16,8 @@ export interface Score {
 export interface Task {
 	id: string;
 	kind: "folder" | "session";
+	/** Benchmark tier from task.json ("hard" = unsaturated headroom, "core" = regression smoke). */
+	suite?: "hard" | "core";
 	/** One line for lists and reports. */
 	title: string;
 	prompt: string;
@@ -91,7 +93,8 @@ function folderTask(dir: string): Task {
 	// failing to load (the bench's older tasks are all of this shape).
 	const hasWs = existsSync(ws);
 	const prompt = readFileSync(join(dir, "task.md"), "utf8");
-	const meta = readJson<{ check?: string[] }>(join(dir, "task.json"), {});
+	const meta = readJson<{ check?: string[]; suite?: "hard" | "core" }>(join(dir, "task.json"), {});
+	const suite: "hard" | "core" = meta.suite === "hard" ? "hard" : "core";
 	const checkCmd = meta.check ?? (existsSync(join(dir, "check")) ? [join(dir, "check")] : undefined);
 	const hidden = listFiles(dir, (rel) => rel === "workspace" || rel.startsWith("workspace/") || rel === "task.md");
 	const isNoise = (rel: string) => /(^|\/)(__pycache__|\.pytest_cache|node_modules)(\/|$)|\.pyc$/.test(rel);
@@ -107,6 +110,7 @@ function folderTask(dir: string): Task {
 	return {
 		id: basename(dir),
 		kind: "folder",
+		suite,
 		title: `${basename(dir)}: ${prompt.split("\n").find((l) => l.trim())?.slice(0, 80) ?? ""}`,
 		prompt: `${prompt.trim()}\n\nWork in the current directory.`,
 		hiddenMarkers: [...markers],

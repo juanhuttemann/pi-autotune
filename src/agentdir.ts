@@ -192,13 +192,23 @@ export async function makeProbeAgent(
 }
 
 /** Editors are the improver, not the subject: a minimal config with only the improver model. */
-export function makeEditorAgent(dst: string, realDir: string, model: string, route: (dir: string) => void): void {
+export function makeEditorAgent(
+	dst: string,
+	realDir: string,
+	model: string,
+	route: (dir: string) => void,
+	thinkingLevel?: string,
+): void {
 	rmrf(dst);
 	mkdirp(dst);
 	if (existsSync(join(realDir, "models.json"))) cpSync(join(realDir, "models.json"), join(dst, "models.json"));
 	if (existsSync(join(realDir, "auth.json"))) symlinkSync(join(realDir, "auth.json"), join(dst, "auth.json"));
 	const [provider, ...rest] = model.split("/");
-	writeJson(join(dst, "settings.json"), { defaultProvider: provider, defaultModel: rest.join("/") });
+	writeJson(join(dst, "settings.json"), {
+		defaultProvider: provider,
+		defaultModel: rest.join("/"),
+		...(thinkingLevel ? { defaultThinkingLevel: thinkingLevel } : {}),
+	});
 	route(dst);
 }
 

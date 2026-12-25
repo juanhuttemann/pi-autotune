@@ -386,10 +386,19 @@ export class Job {
 			this.assertNoLeak(ws, markers);
 			this.piContext(ctx); // after the leak check: pi's docs use everyday file names
 			const runId = `${scopeDir}.${label}`.replace(/\//g, ".");
-			makeEditorAgent(join(wd, "agent"), this.d.paths.agentDir, this.d.improver, this.route(runId));
+			const editorThinking = this.d.config.editorThinkingLevel;
+			makeEditorAgent(join(wd, "agent"), this.d.paths.agentDir, this.d.improver, this.route(runId), editorThinking);
 			const sandboxed = this.d.config.sandbox !== false && !(await sandboxProblem());
 			const auth = join(this.d.paths.agentDir, "auth.json");
 			const useLoopGuard = opts?.loopGuard ?? this.d.config.editorLoopGuard !== false;
+			const loopGuardCfg = useLoopGuard
+				? {
+						commitNudge: {
+							afterCalls: 25,
+							afterMs: Math.max(60_000, Math.round(this.d.config.editorTimeoutSec * 400)),
+						},
+					}
+				: false;
 			const text = prompt("editor_common").replaceAll("{alwaysOnMax}", String(this.d.config.alwaysOnMax)) + "\n" + instructions;
 			const go = (p: string, n: number) =>
 				runPi({
@@ -398,10 +407,11 @@ export class Job {
 					cwd: ws,
 					prompt: p,
 					model: this.d.improver,
+					thinking: editorThinking,
 					eventsPath: join(od, `events${n}.jsonl`),
 					timeoutSec: this.d.config.editorTimeoutSec,
 					flags: EDITOR_FLAGS,
-					loopGuard: useLoopGuard,
+					loopGuard: loopGuardCfg,
 					signal: this.d.signal,
 					command: this.d.config.piCommand,
 				});
@@ -806,7 +816,8 @@ export class Job {
 				});
 			}
 			this.assertNoLeak(ws, task.hiddenMarkers);
-			makeEditorAgent(join(wd, "agent"), this.d.paths.agentDir, this.d.improver, this.route(`${task.id}.reflect`));
+			const editorThinking = this.d.config.editorThinkingLevel;
+			makeEditorAgent(join(wd, "agent"), this.d.paths.agentDir, this.d.improver, this.route(`${task.id}.reflect`), editorThinking);
 			const sandboxed = this.d.config.sandbox !== false && !(await sandboxProblem());
 			const auth = join(this.d.paths.agentDir, "auth.json");
 			mkdirp(od);
@@ -817,6 +828,7 @@ export class Job {
 				cwd: ws,
 				prompt: prompt("reflect"),
 				model: this.d.improver,
+				thinking: editorThinking,
 				eventsPath: join(od, "events.jsonl"),
 				timeoutSec: this.d.config.editorTimeoutSec,
 				flags: EDITOR_FLAGS,

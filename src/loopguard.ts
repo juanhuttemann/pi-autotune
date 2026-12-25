@@ -1,12 +1,22 @@
 /**
- * Live repetition-loop detector for agentic editor sessions (M2 / Round 11 fix).
+ * Live repetition-loop detector & orientation-budget commit nudge for agentic editor
+ * sessions (M2 / Round 11 & Round 12 fixes).
  *
- * In Round 11, the mechanism editor ran the exact same grep command 270+ times (calls #68-#566)
- * and timed out with zero writes. Prompt guidance alone could not break the loop once entered.
- * LoopGuard watches streamed tool calls over Pi's RPC channel and returns:
- *   - "steer" on the first repetition breach (injects a steering message via RPC `steer`),
- *   - "abort" if the model keeps repeating past the hard limit (sends RPC `abort`).
+ * Addresses two observed editor timeout pathologies:
+ *   1. Repetition loop (Round 11: 270+ identical greps) -> `steer` then `abort` over Pi RPC.
+ *   2. Orientation / thinking starvation (Round 10: 153 exploration calls; Round 12: 9,796
+ *      thinking deltas with 0 writes in 1200s) -> one live `steer` commit nudge once either
+ *      `afterCalls` or `afterMs` elapses with zero writes to `context/harness/`.
  */
+
+export interface CommitNudgeOpts {
+	/** Send commit nudge after this many tool calls without a harness write (default 25). */
+	afterCalls?: number;
+	/** Send commit nudge after this many milliseconds without a harness write. */
+	afterMs?: number;
+	/** Tool names counted as direct harness writes (default ["write", "edit"]). */
+	writeTools?: string[];
+}
 
 export interface LoopGuardOpts {
 	/** Consecutive identical calls before steering (default 3). */
@@ -19,6 +29,10 @@ export interface LoopGuardOpts {
 	windowAbort?: number;
 	/** Max steers before escalating to abort (default 2). */
 	maxSteers?: number;
+	/** Optional one-shot steer if the editor explores too long without writing anything. */
+	commitNudge?: CommitNudgeOpts;
+	/** Clock override for deterministic tests. */
+	now?: () => number;
 }
 
 export type LoopAction =
@@ -39,17 +53,35 @@ function stableKey(name: string, args: unknown): string {
 	return `${name}:${JSON.stringify(norm(args ?? {}))}`;
 }
 
+function looksLikeHarnessWrite(name: string, args: unknown, writeTools: Set<string>): boolean {
+	if (writeTools.has(name)) return true;
+	if (name === "bash" && args && typeof args === "object") {
+		const cmd = String((args as { command?: unknown }).command ?? "");
+		if (/\bharness\b/.test(cmd) && /(?:>|tee\b|cp\b|mv\b|cat\s*<<|python3?\b.*open\()/.test(cmd)) return true;
+	}
+	return false;
+}
+
 export class LoopGuard {
 	private readonly consecutiveSteer: number;
 	private readonly windowSteer: number;
 	private readonly windowSize: number;
 	private readonly windowAbort: number;
 	private readonly maxSteers: number;
+	private readonly nudgeAfterCalls: number | null;
+	private readonly nudgeAfterMs: number | null;
+	private readonly writeTools: Set<string>;
+	private readonly now: () => number;
+	private readonly startedAt: number;
+
 	private window: string[] = [];
 	private lastSig = "";
 	private consecutive = 0;
 	private steersSent = 0;
 	private callsSinceSteer = 0;
+	private totalCalls = 0;
+	private hasWritten = false;
+	private nudgeSent = false;
 	private aborted = false;
 
 	constructor(o: LoopGuardOpts = {}) {
@@ -58,11 +90,40 @@ export class LoopGuard {
 		this.windowSize = o.windowSize ?? 12;
 		this.windowAbort = o.windowAbort ?? 8;
 		this.maxSteers = o.maxSteers ?? 2;
+		this.nudgeAfterCalls = o.commitNudge ? (o.commitNudge.afterCalls ?? 25) : null;
+		this.nudgeAfterMs = o.commitNudge?.afterMs ?? null;
+		this.writeTools = new Set(o.commitNudge?.writeTools ?? ["write", "edit"]);
+		this.now = o.now ?? Date.now;
+		this.startedAt = this.now();
+	}
+
+	/** Check wall-clock orientation budget even between slow thinking turns. */
+	checkTime(): LoopAction {
+		if (this.aborted || this.hasWritten || this.nudgeSent || this.nudgeAfterMs === null) return { kind: "ok" };
+		const elapsed = this.now() - this.startedAt;
+		if (elapsed >= this.nudgeAfterMs) {
+			this.nudgeSent = true;
+			const secs = Math.round(elapsed / 1000);
+			return {
+				kind: "steer",
+				signature: "commit-nudge:time",
+				count: this.totalCalls,
+				reason: `no harness write after ${secs}s (${this.totalCalls} calls)`,
+				message:
+					`Orientation budget reached (${secs}s elapsed, 0 harness edits written). Stop exploring and stop deliberating: ` +
+					`either write your first minimal version into context/harness/ right now (the validator will check and guide any fixes), ` +
+					`or reply immediately with <notes>KEEP_BASE -> why</notes>.`,
+			};
+		}
+		return { kind: "ok" };
 	}
 
 	/** Observe one tool call from a streamed `message_end` event. */
 	observe(name: string, args: unknown): LoopAction {
 		if (this.aborted) return { kind: "ok" };
+		this.totalCalls++;
+		if (!this.hasWritten && looksLikeHarnessWrite(name, args, this.writeTools)) this.hasWritten = true;
+
 		const sig = stableKey(name, args);
 		this.window.push(sig);
 		if (this.window.length > this.windowSize) this.window.shift();
@@ -106,10 +167,24 @@ export class LoopGuard {
 					`Commit now: either write your concrete edit into context/harness/ immediately, or reply with <notes>KEEP_BASE -> why</notes>.`,
 			};
 		}
-		return { kind: "ok" };
+
+		// Commit nudge: orientation call count exceeded without any write.
+		if (!this.hasWritten && !this.nudgeSent && this.nudgeAfterCalls !== null && this.totalCalls >= this.nudgeAfterCalls) {
+			this.nudgeSent = true;
+			return {
+				kind: "steer",
+				signature: "commit-nudge:calls",
+				count: this.totalCalls,
+				reason: `no harness write after ${this.totalCalls} tool calls`,
+				message:
+					`You have spent ${this.totalCalls} tool calls exploring without writing anything to context/harness/. ` +
+					`Commit now: write your first minimal version into context/harness/ immediately, or reply with <notes>KEEP_BASE -> why</notes>.`,
+			};
+		}
+		return this.checkTime();
 	}
 
-	get stats(): { steersSent: number; aborted: boolean } {
-		return { steersSent: this.steersSent, aborted: this.aborted };
+	get stats(): { steersSent: number; nudgeSent: boolean; hasWritten: boolean; aborted: boolean } {
+		return { steersSent: this.steersSent, nudgeSent: this.nudgeSent, hasWritten: this.hasWritten, aborted: this.aborted };
 	}
 }

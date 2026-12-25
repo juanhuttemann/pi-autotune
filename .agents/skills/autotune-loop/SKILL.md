@@ -157,9 +157,12 @@ whenever the harness changed or an editor produced nothing (see `references/loop
   `ext fires` / trajectories that it **FIRED**. A score delta from an extension that never
   fired is noise.
 - Run `review/bench.ts` with `--round <N> --why "<concise reason>"` so every run appends
-  to `review/metrics/history.jsonl`. Use `--only <ids>` during iteration, `n >= 3` runs
-  per arm in the same bench call for any gain claim. Report per-task means, medians,
-  p-values, tool calls/errors, tokens, and extension fires — or the honest "within noise".
+  to `review/metrics/history.jsonl`. Use `--suite hard` (headroom tasks: `b15`, `b27`,
+  `b28`, `b29`) or `--only <ids>` during iteration and `--suite core` for regression checks;
+  `bench.ts` runs interleaved arms in parallel up to `--concurrency` (default 4 on cloud).
+  Use `n >= 3` runs per arm in the same bench call for any gain claim. Report per-task
+  means, medians, p-values, tool calls/errors, tokens, and extension fires — or the honest
+  "within noise".
 
 ### 5. Record, visualize, commit (and conditionally push)
 

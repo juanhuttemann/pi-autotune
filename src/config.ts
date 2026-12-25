@@ -29,6 +29,8 @@ export interface Config {
 	probes?: number;
 	/** Enable live RPC repeat-call steering/abort in editor sessions (default: true). */
 	editorLoopGuard?: boolean;
+	/** Thinking level for editor/reflector sessions (default: "low" to prevent thinking starvation). */
+	editorThinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 }
 
 export const DEFAULTS: Config = {
@@ -41,6 +43,7 @@ export const DEFAULTS: Config = {
 	recursionMode: "parallel",
 	probes: 1,
 	editorLoopGuard: true,
+	editorThinkingLevel: "low",
 };
 
 export interface Paths {
