@@ -135,6 +135,11 @@ update this file when a round discovers a new quirk.
   540` instead — so it never fired and the composer dropped it (round 10 addendum 2). Before
   believing an extension candidate, confirm its trigger shape actually appears in a recorded
   trajectory, not just in its own check file.
+- **The mech editor can enter a degenerate repetition loop.** On a dirty b27 rollout it ran the
+  SAME grep 270+ times (call #68 to #566) and timed out with nothing written — 0 writes to
+  `context/harness/` in 566 calls (round 11). Prompt guidance alone does not break the loop;
+  a repeat-call guard in the editor loop is the candidate fix. Watch for identical consecutive
+  commands when an editor trial times out.
 - **Workers run in bubblewrap** (`"sandbox": false` in the config turns it off): the
   system is read-only, writes to the home folder are discarded, `/tmp` starts empty.
   `auth.json` stays writable so a refreshed login is not lost. Network and reads are

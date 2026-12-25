@@ -1003,3 +1003,57 @@ fired, dropped) and a POSITIVE result for the prompt rule (the spiral lesson enc
 merged). The mechanism editor's failure is now characterised twice (b27: times out; t10:
 writes code that never fires) — both are "the mechanism does not match the rollout", which
 is the standing target for the next round.
+
+### Round 11 — the mechanism editor prompt fix, tested on both a clean and a dirty rollout
+
+Round 10's addenda left the mechanism editor failing twice, differently: b27 (addendum 1) timed
+out after 153 orientation calls with nothing written; t10 (addendum 2) wrote valid code whose
+trigger shape never occurred in a real rollout. Both are "the mechanism does not match the
+rollout". This round made ONE evidence-authorized change to `prompts/propose_mech.md`:
+(i) a budget instruction ("first version written within a quarter of the session; exploring is
+preparation, not the work") aimed at the addendum-1 orientation spiral, and (ii) a trigger-shape
+verification step ("pick the exact output shape your hook tests and grep the rollout for it; if
+the string never appears there your extension never fires — re-pick the shape or KEEP_BASE")
+aimed at the addendum-2 dead code. Committed as `6d09157`. Tests and typecheck green; no src
+change, so no end-to-end job required.
+
+Pre-registered win criterion BEFORE measuring: WIN = editor writes an extension whose trigger
+shape verifiably occurs in the reference rollout AND passes the validator, OR chooses KEEP_BASE
+citing the rollout; LOSS = times out again, or writes code whose trigger shape does not occur.
+
+Two controlled re-trials, same editor context as addendum 2 (the recorded ref1 rollout plus the
+real library for t10; a fresh b27 baseline rollout for b27), fixed prompt, 1200s budget:
+
+- **t10 (clean rollout, 4/4, one write, self-caught test bugs):** WIN. The editor finished in
+  ~30s with 10 tool calls and 7 turns, wrote NOTHING, and returned KEEP_BASE with a detailed
+  rationale. Critically, it applied the new trigger-shape step: it grepped the rollout for
+  `error|Error|Traceback|FAIL`, found the two false-FAIL lines, then rejected every candidate
+  mechanism by asking "would a hook fire on a real defect / block valid work?" — the exact
+  reasoning the addendum-2 editor skipped when it imagined an `OK/PASS/FAIL` table. The OLD
+  prompt's editor had written dead code on this SAME clean rollout, so the difference between
+  old and new behavior on identical input is the prompt change (n=1 causal signal).
+
+- **b27 (dirty rollout: fresh baseline, 100% but 29 calls, 7 errors, 645s, 34 spiral signals):**
+  LOSS — but a NEW pathology. The editor timed out at 1200s with nothing written (same OUTCOME
+  as addendum-1), yet the process was different: 566 tool calls, of which **270+ were the SAME
+  grep** (`promptGuidelines` in node_modules) run from call #68 to call #566 — a degenerate
+  repetition loop, not the spread-out orientation of addendum-1's 153 calls. The editor HAD
+  identified the mechanism (a `tool_call` guard against garbled intermediate writes) and verified
+  the corruption markers against the real content before the loop consumed the budget, but never
+  committed: 0 writes to `context/harness/` in 566 calls. It conflated two mechanisms (a guard
+  vs a custom tool with `promptGuidelines`) and grepped for an API belonging to neither. The
+  worker runs on the same task show no such loop (top repeat 17x), and addendum-1's editor on
+  the same task showed no single-command loop — so the loop is non-deterministic model behavior,
+  not a deterministic harness bug.
+
+Honest read: the prompt fix is validated on the clean rollout (the trigger-shape step changed
+behavior on identical input) but did NOT fix the dirty rollout — b27 still times out, now via a
+degenerate loop the budget instruction does not reach because the editor never gets to "write a
+first version". The mechanism editor's failure is now characterised THREE ways (b27 addendum 1:
+orientation spiral; t10 addendum 2: dead code; b27 round 11: repetition loop). The standing
+target sharpens: the editor needs a way to detect and break its own repetition, not just more
+prompt guidance — a repeat-call guard in the editor loop (watching events for identical commands)
+is the candidate for a future round, and is a src change, not a prompt change.
+
+This is a mixed result recorded, not a failure to hide: one prompt fix demonstrably changed
+editor behavior on identical input, and the same round exposed the next, deeper failure mode.
