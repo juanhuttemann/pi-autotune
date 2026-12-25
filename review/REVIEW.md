@@ -949,3 +949,57 @@ the same rollout still times out, which would point at (i) rather than a one-off
 
 This is a negative result recorded, not a failure to hide: the loop's first real test of the
 mechanism editor on hard evidence shows it cannot yet produce code within its budget.
+
+### Round 10 addendum 2 — the spiral training task (t10) and the first full /learn on it
+
+Built the round-10 Next's training task: `review/tasks/t10` (number formatter, exact output
+contract for ANY valid input, hidden checks beyond the sample). Calibrated before spending a
+job: the grader passes the reference 4/4 and rejects a wrong solution (float rounding, no
+separators, `-0.00`); the stub fails 0/4. Baseline calibration on the pinned model: 100%
+accuracy but the SPIRAL SHAPE reproduces — one baseline run wrote a 200,000-case randomized
+differential test against a Decimal reference it wrote itself (the b27 signature), another
+clean run used 6-13 calls with hand-picked cases. So t10 has real efficiency headroom without
+an accuracy gap. Committed as `51bcd03`.
+
+Ran `/learn` on it (`job-2026-12-25T00-13-49`, `--answer no`, ~37 min). Results, all 4/4:
+
+| run | harness | secs | calls | errors | spiral signals |
+|---|---|---|---|---|---|
+| ref1 | empty (baseline) | 147.6 | 7 | 0 | 2 |
+| probe_inv1 | inv1 proposal | 183.3 | 4 | 0 | 3 |
+| probe_dom1 | dom1 proposal | 276.9 | 11 | 1 | 7 |
+| probe_mech1 | mech1 extension | 289 | 12 | 1 | 13 |
+| final1 | adopted (premise-audit skill + APPEND) | 52 | 5 | 0 | 4 |
+
+Three findings, in priority order:
+
+1. **The mechanism editor WORKED this time — and its code was still dropped.** Unlike the b27
+ttrial (addendum 1), mech1 wrote a complete extension (`verdict-annotate.ts` + a check file)
+that passed the validator on retry 2: a `tool_result` hook that appends a note to a check table
+when a FAIL row appears, telling the agent to re-derive the expectation before touching the
+implementation. But in the live probe rollout it **never fired** (0 occurrences of its marker):
+the agent's verification output prints `MISMATCH ...` / `TOTAL FAILS: n of 540` / `unexpected
+skip: ...`, not the `OK/PASS/FAIL` row table the trigger was tuned for. The composer dropped
+it for exactly that reason ("never fired in any rollout"). This is the round-10 quirk "match
+what the agent does, not what you imagine" confirmed at the mechanism layer: a well-formed,
+check-passing extension whose trigger shape does not occur in the real trajectory is dead code.
+
+2. **The prompt rule carried the lesson, and the consolidator merged it well.** The adopted
+proposal is the premise-audit skill plus an APPEND_SYSTEM paragraph: "verify hand-computed
+expectations with a throwaway computation; never leave a placeholder expectation; on a fresh
+failure re-derive from the requirement and change only the side it contradicts." That is the
+spiral lesson (the model's own throwaway checks were wrong more often than the code was),
+merged from t9's and t10's identical lesson-1 evidence. The library recorded t10 as a new
+`exact-output-contract` entry and revised t9 (its situation broadened from failing-test
+fixtures to any hand-written check expectation).
+
+3. **The spiral is real but not the only signal on this task.** probe_mech1 (the arm with the
+most spiral activity, 13 signals) still scored 4/4 — the task is accuracy-saturated, so the
+spiral shows up as calls/latency, not grade. The efficiency headroom is measurable only as
+tool calls and wall-clock, exactly as on b27.
+
+Honest read: this is a NULL-to-NEGATIVE result for the mechanism editor (valid code, never
+fired, dropped) and a POSITIVE result for the prompt rule (the spiral lesson encoded and
+merged). The mechanism editor's failure is now characterised twice (b27: times out; t10:
+writes code that never fires) — both are "the mechanism does not match the rollout", which
+is the standing target for the next round.

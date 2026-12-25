@@ -129,6 +129,12 @@ update this file when a round discovers a new quirk.
   is a no-op; the call is `pi.setActiveTools([...])`.
 - **Match what the agent does, not what you imagine.** Models write `fuzz.py`, then run
   `python3 fuzz.py`; a detector that reads only the command line never fires.
+- **A check-passing extension can still be dead code.** t10's mech editor wrote a well-formed
+  `tool_result` hook whose `.check.json` passed, but its trigger (an `OK/PASS/FAIL` row table)
+  never occurred in the real rollout — the agent printed `MISMATCH ...` / `TOTAL FAILS: n of
+  540` instead — so it never fired and the composer dropped it (round 10 addendum 2). Before
+  believing an extension candidate, confirm its trigger shape actually appears in a recorded
+  trajectory, not just in its own check file.
 - **Workers run in bubblewrap** (`"sandbox": false` in the config turns it off): the
   system is read-only, writes to the home folder are discarded, `/tmp` starts empty.
   `auth.json` stays writable so a refreshed login is not lost. Network and reads are
