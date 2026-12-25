@@ -16,6 +16,9 @@ It implements the method of *Harness²: recursive agent-harness optimization*
 /learn model                 change the improved model or the improver
 /learn <task-folder>...      learn from task folders instead (task.md + workspace/)
 /learn ... --verify <dir>    also measure the result on held-out task folders with checks
+/learn ... --k <n>           task-level recursion budget (default 1; >1 enables selector/chaining)
+/learn ... --mode <m>        recursion mode when k > 1: parallel (default) or sequential
+/learn ... --probes <n>      probe executions per candidate/reference (default 1)
 ```
 
 The first `/learn` asks one thing, once: which model should study the runs (the
@@ -99,8 +102,10 @@ held-out checks run only after the proposal is final, and only for the report.
 | `APPEND_SYSTEM.md` (a marked block) | appended to the system prompt on every request (capped) |
 | `skills/<name>/SKILL.md` | listed by name and description; the body is read only when relevant |
 | `skills/<name>/scripts/…` | helper scripts bundled with that skill |
-| `extensions/<name>.ts` or `extensions/<name>/` | code in the agent loop: tools, hooks, finish checks, context |
-| `extensions/<name>.check.json` | scripted runs that show the extension working |
+| `prompts/<name>.md` | reusable Pi prompt templates exposed as `/<name>` slash commands |
+| `settings.overlay.json` | allowlisted Pi runtime tuning merged into `settings.json` (`defaultTools` +/- deltas incl. `+codemode`, `defaultThinkingLevel`, `compaction`) |
+| `extensions/<name>.ts` or `extensions/<name>/` | code in the agent loop: custom tools, SDK subagents, persistent memory, hooks, finish checks |
+| `extensions/<name>.check.json` | scripted runs (with optional `rollout_evidence`) that show the extension working |
 
 A validator rejects:
 - off-surface files and paths that won't exist on your machine;
@@ -199,10 +204,8 @@ what is currently installed. Run records go in `~/.cache/pi-autotune/`.
 
 ## Limits
 
-- k = 1: one propose, probe and compose pass per task. The paper's wider and deeper modes
-  aren't exposed yet.
-- A replay sends all your requests from the session as one request, in order. It can't
-  react the way you did in the moment, so the original session is kept as evidence too.
+- Multi-turn replays use Pi RPC (`prompt` → `agent_settled` → next turn), replaying each saved user message sequentially, though they still cannot react dynamically to brand-new intermediate outputs.
+- `--k > 1` and `--probes > 1` multiply worker and improver runs; start with `k = 1` on cheap iterations and scale up on hard/noisy tasks.
 - Runs take longer with an overlay that makes the agent check its work. `--verify`
   reports that cost.
 - The library ablation in `--verify` is expensive: per held-out task, two full improvement

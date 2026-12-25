@@ -10,7 +10,7 @@ import { Library, provenance, retiredReason } from "./library.ts";
 import { type PiResult, runPi } from "./pi.ts";
 import type { Limiter } from "./proxy.ts";
 import { sandboxProblem } from "./sandbox.ts";
-import { checkScripts, extensionNames, extensionOf, skillNames, validate } from "./surface.ts";
+import { checkScripts, extensionNames, extensionOf, promptNames, skillNames, validate } from "./surface.ts";
 import type { Score, Task } from "./tasks.ts";
 import { readTree, type Tree, treeDiff, treeHash, treesEqual, writeTree } from "./tree.ts";
 import { mkdirp, readJson, rmrf, Semaphore, writeJson, writeText } from "./util.ts";
@@ -142,6 +142,7 @@ export class Job {
 	 */
 	private existingSkills = new Set<string>();
 	private existingExtensions = new Set<string>();
+	private existingPrompts = new Set<string>();
 
 	private async refreshSkills(): Promise<void> {
 		for (const name of skillNames(this.d.owned)) this.existingSkills.add(name);
@@ -154,6 +155,14 @@ export class Job {
 				for (const f of readdirSync(d)) {
 					const n = f.replace(/\.(ts|js)$/, "");
 					if (!mine.has(n) && !f.endsWith(".check.json")) this.existingExtensions.add(n);
+				}
+		const myPrompts = new Set(promptNames(this.d.owned));
+		for (const d of [join(this.d.paths.agentDir, "prompts"), join(this.snap, "prompts")])
+			if (existsSync(d))
+				for (const f of readdirSync(d)) {
+					if (!f.endsWith(".md")) continue;
+					const n = f.slice(0, -3);
+					if (!myPrompts.has(n)) this.existingPrompts.add(n);
 				}
 	}
 
@@ -221,6 +230,7 @@ export class Job {
 				...(sandboxed ? { sandbox: { writable: [wd, auth], network: true } } : {}),
 				cwd,
 				prompt: task.prompt,
+				turns: task.turns,
 				model: this.d.worker,
 				eventsPath: join(rd, "events.jsonl"),
 				timeoutSec: this.d.config.workerTimeoutSec,
@@ -326,12 +336,22 @@ export class Job {
 		// one is legitimate; only the user's own skills collide (job16 dropped overlay skills
 		// it believed the user owned, leaving APPEND rules pointing at nothing).
 		const ownedSkills = new Set(skillNames(this.d.owned));
-		return validate(tree, { forbidden: this.forbidden, existingSkills: this.existingSkills, ownedSkills, existingExtensions: this.existingExtensions, alwaysOnMax: this.d.config.alwaysOnMax });
+		const ownedPrompts = new Set(promptNames(this.d.owned));
+		return validate(tree, {
+			forbidden: this.forbidden,
+			existingSkills: this.existingSkills,
+			ownedSkills,
+			existingExtensions: this.existingExtensions,
+			existingPrompts: this.existingPrompts,
+			ownedPrompts,
+			alwaysOnMax: this.d.config.alwaysOnMax,
+		});
 	}
 
-	/** pi's own docs and examples, for writing extensions against the API that is really there. */
+	/** pi's own docs, examples, and SDK/memory patterns, for writing against the real API. */
 	private piContext(ctx: string): void {
 		cpSync(join(PROMPTS, "example"), join(ctx, "pi", "worked-example"), { recursive: true });
+		if (existsSync(join(PROMPTS, "patterns"))) cpSync(join(PROMPTS, "patterns"), join(ctx, "pi", "patterns"), { recursive: true });
 		const ref = this.d.piReference;
 		if (!ref) return;
 		for (const f of REFERENCE_DOCS) if (existsSync(join(ref.docs, f))) cpSync(join(ref.docs, f), join(ctx, "pi", "docs", f));
@@ -348,6 +368,7 @@ export class Job {
 		start: Tree,
 		markers: string[],
 		checkNotes?: (notes: string, tree: Tree) => string[],
+		opts?: { rollout?: string; loopGuard?: boolean },
 	): Promise<EditResult> {
 		const od = join(this.dir, scopeDir, "edits", label);
 		const resPath = join(od, "result.json");
@@ -366,16 +387,21 @@ export class Job {
 			this.piContext(ctx); // after the leak check: pi's docs use everyday file names
 			const runId = `${scopeDir}.${label}`.replace(/\//g, ".");
 			makeEditorAgent(join(wd, "agent"), this.d.paths.agentDir, this.d.improver, this.route(runId));
+			const sandboxed = this.d.config.sandbox !== false && !(await sandboxProblem());
+			const auth = join(this.d.paths.agentDir, "auth.json");
+			const useLoopGuard = opts?.loopGuard ?? this.d.config.editorLoopGuard !== false;
 			const text = prompt("editor_common").replaceAll("{alwaysOnMax}", String(this.d.config.alwaysOnMax)) + "\n" + instructions;
 			const go = (p: string, n: number) =>
 				runPi({
 					agentDir: join(wd, "agent"),
+					...(sandboxed ? { sandbox: { writable: [wd, auth], network: true } } : {}),
 					cwd: ws,
 					prompt: p,
 					model: this.d.improver,
 					eventsPath: join(od, `events${n}.jsonl`),
 					timeoutSec: this.d.config.editorTimeoutSec,
 					flags: EDITOR_FLAGS,
+					loopGuard: useLoopGuard,
 					signal: this.d.signal,
 					command: this.d.config.piCommand,
 				});
@@ -385,12 +411,13 @@ export class Job {
 			let cost = r.cost;
 			let notes = r.final;
 			let traj = r.trajectory;
+			const loopInterventions = [...(r.loopInterventions ?? [])];
 			let tree = readTree(join(ctx, "harness"));
 			const notesOf = (t: string) => (/<notes>([\s\S]*?)<\/notes>/.exec(t)?.[1] ?? t).trim();
 			const check = async () => {
 				const e = [...this.validateTree(tree), ...(await checkScripts(tree)), ...(checkNotes?.(notesOf(notes), tree) ?? [])];
 				// Only a well-formed overlay is worth executing.
-				return e.length ? e : checkExtensions(tree, { base: this.snap, command: this.d.config.piCommand });
+				return e.length ? e : checkExtensions(tree, { base: this.snap, command: this.d.config.piCommand, rollout: opts?.rollout });
 			};
 			let errs = await check();
 			const attempts = [errs];
@@ -402,15 +429,20 @@ export class Job {
 				cost += r.cost;
 				notes = r.final;
 				traj += `\n\n[RETRY]\n${r.trajectory}`;
+				if (r.loopInterventions?.length) loopInterventions.push(...r.loopInterventions);
 				tree = readTree(join(ctx, "harness"));
 				errs = await check();
 				attempts.push(errs);
 			}
 			let fellBack = false;
-			// Running out of time is not a decision to change nothing: say so where it is read.
-			if (!errs.length && r.rc === "timeout") {
-				this.d.log(`editor ${label}: hit its ${this.d.config.editorTimeoutSec}s limit`);
-				notes = `TIMED OUT after ${this.d.config.editorTimeoutSec}s; ${treesEqual(tree, start) ? "nothing was written, which is not evidence that nothing is needed" : "this is the last state it wrote"}\n\n${notesOf(notes)}`;
+			// Running out of time or hitting the repeat-call abort is not a decision to change nothing.
+			const loopAborted = loopInterventions.some((x) => x.startsWith("abort:"));
+			if (!errs.length && (r.rc === "timeout" || loopAborted)) {
+				const whyStop = loopAborted
+					? `LOOP_ABORTED (${loopInterventions.join("; ")})`
+					: `TIMED OUT after ${this.d.config.editorTimeoutSec}s`;
+				this.d.log(`editor ${label}: ${whyStop}`);
+				notes = `${whyStop}; ${treesEqual(tree, start) ? "nothing was written, which is not evidence that nothing is needed" : "this is the last state it wrote"}\n\n${notesOf(notes)}`;
 			}
 			if (errs.length) {
 				this.d.log(`editor ${label}: rejected ${attempts.length} times; keeping its starting harness`);
@@ -420,12 +452,12 @@ export class Job {
 				notes = `FALLBACK (validator: ${errs.join("; ")})\n\n${notesOf(notes)}`;
 				fellBack = true;
 			}
-			const res: EditResult = { tree, notes: fellBack || r.rc === "timeout" ? notes : notesOf(notes), cost, validator: attempts, fellBack };
+			const res: EditResult = { tree, notes: fellBack || r.rc === "timeout" || loopAborted ? notes : notesOf(notes), cost, validator: attempts, fellBack };
 			writeText(join(od, "trajectory.md"), traj);
 			writeJson(resPath, res);
 			this.editorCost += cost;
 			rmrf(wd);
-			this.ledger({ stage: "edit", scope: scopeDir, label, cost, rejected: attempts.map((a) => a.length), fellBack, rc: r.rc });
+			this.ledger({ stage: "edit", scope: scopeDir, label, cost, rejected: attempts.map((a) => a.length), fellBack, rc: r.rc, ...(loopInterventions.length ? { loopInterventions } : {}) });
 			this.d.log(`editor ${label}: done ($${cost.toFixed(4)})`);
 			return res;
 		});
@@ -446,10 +478,25 @@ export class Job {
 		else writeText(join(ctx, "library", "INDEX.md"), "# Library index\n\n(empty)\n");
 	}
 
-	// ------------------------------------------------------------ task-level recursion (k = 1)
+	// ------------------------------------------------------------ task-level recursion (k >= 1)
+
+	private probeLabels(baseLabel: string, probes: number): string[] {
+		return probes <= 1 ? [baseLabel] : Array.from({ length: probes }, (_, i) => `${baseLabel}_${i + 1}`);
+	}
+
+	private writePoolRollouts(task: Task, pd: string, labels: string[]): void {
+		for (const [idx, lab] of labels.entries()) {
+			const v = this.view(task, lab);
+			const suf = idx === 0 ? "" : `_${idx + 1}`;
+			writeText(join(pd, `rollout${suf}.md`), v.trajectory);
+			writeText(join(pd, `deliverable${suf}.diff`), v.deliverable);
+		}
+	}
 
 	/**
-	 * One task through Propose → Probe → Compose, then (harnessing level) Reflect and Update.
+	 * One task through Propose → Probe → Compose (scaled by k in parallel+selector or
+	 * sequential mode per Harness² §2.2, and multi-run probes per App. E.6), then
+	 * (harnessing level) Reflect and Update.
 	 * `opts.library` null is the paper's w/o-library ablation: editors see an empty library and
 	 * nothing is written. `opts.write` false freezes the library (held-out measurement).
 	 */
@@ -459,79 +506,213 @@ export class Job {
 		const lib = opts.library;
 		const scope = join("tasks", task.id, arm || "train");
 		const st = (s: Stage, detail: string) => this.d.stage?.(s, detail);
+		const probes = Math.max(1, this.d.config.probes ?? 1);
+		const k = Math.max(1, this.d.config.recursionK ?? 1);
+		const mode = this.d.config.recursionMode ?? "parallel";
 		const base: TaskSummary = { task: task.id, title: task.title, adoptedChanged: false, adopted: H, notes: {}, library: false, provenance: {}, used: [], revised: [], retired: [] };
-		st("reference", "replaying the task with your pi as it is");
-		const ref = await this.execute(task, H, "ref1"); // shared by every arm: same harness, same task
-		for (const s of ref.system.skills) if (!skillNames(H).includes(s)) this.existingSkills.add(s);
+
+		const refLabels = Array.from({ length: probes }, (_, i) => `ref${i + 1}`);
+		st("reference", probes > 1 ? `replaying the task ${probes}× with your pi as it is` : "replaying the task with your pi as it is");
+		const refs = await Promise.all(refLabels.map((lab) => this.execute(task, H, lab)));
+		const usableRefs = refs.filter((r) => r.rc !== "timeout" && !r.modelErrors.length && r.toolCalls > 0);
+		for (const ref of refs) {
+			for (const s of ref.system.skills) if (!skillNames(H).includes(s)) this.existingSkills.add(s);
+		}
 		await this.refreshSkills(); // a skill created in the user's pi while this job runs is caught too
-		const names = await task.names(ref.touched);
+		const names = await task.names([...new Set(refs.flatMap((r) => r.touched))]);
 		for (const n of names) this.forbidden.add(n);
-		if (ref.rc === "timeout" || ref.modelErrors.length || !ref.toolCalls) {
-			this.d.log(`[${task.id}] reference run unusable (rc=${ref.rc}, ${ref.modelErrors.length} model errors); skipping`);
+		if (!usableRefs.length) {
+			this.d.log(`[${task.id}] reference run unusable (rc=${refs[0].rc}, ${refs[0].modelErrors.length} model errors); skipping`);
 			return { ...base, skipped: "reference run unusable" };
 		}
-		const visible = (lib?.entries() ?? []).filter((x) => x !== task.id).length;
-		st("propose", visible ? `three editors study the run and ${visible} library entr${visible === 1 ? "y" : "ies"}` : "three editors study the run and propose changes");
-		const edits = await Promise.all(
-			SCOPES.map((s) =>
-				this.editor(scope, `${s}1`, prompt(`propose_${s}`), (c) => this.baseContext(task, c, ["ref1"], lib), H, task.hiddenMarkers),
-			),
-		);
-		const cands: Array<{ id: string; r: EditResult; probe: string }> = [];
-		for (const [i, r] of edits.entries()) {
-			const id = `${SCOPES[i]}1`;
-			if (treesEqual(r.tree, H)) continue; // KEEP_BASE
-			const same = cands.find((c) => treesEqual(c.r.tree, r.tree));
-			cands.push({ id, r, probe: same ? same.probe : `${arm}probe_${id}` }); // identical candidates share one probe
+
+		const notes: Record<string, string> = {};
+		let allEdits: EditResult[] = [];
+		let allCands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[] }> = [];
+		let adopted: Tree = H;
+		let adoptedProbe: string | null = null;
+		let composeSummaryNotes = "";
+
+		const runStep = async (stepNo: number, curH: Tree, curRefs: string[]) => {
+			const stepSuffix = k > 1 && mode === "sequential" ? `_s${stepNo}` : "";
+			const rolloutText = curRefs.map((lab) => this.view(task, lab).trajectory).join("\n\n");
+			const visible = (lib?.entries() ?? []).filter((x) => x !== task.id).length;
+			st(
+				"propose",
+				`${k > 1 && mode === "sequential" ? `step ${stepNo}/${k}: ` : ""}three editors study the run${visible ? ` and ${visible} library entr${visible === 1 ? "y" : "ies"}` : ""}`,
+			);
+			const edits = await Promise.all(
+				SCOPES.map((s) =>
+					this.editor(
+						scope,
+						`${s}1${stepSuffix}`,
+						prompt(`propose_${s}`),
+						(c) => this.baseContext(task, c, curRefs, lib),
+						curH,
+						task.hiddenMarkers,
+						undefined,
+						s === "mech" ? { rollout: rolloutText } : undefined,
+					),
+				),
+			);
+			allEdits.push(...edits);
+			const cands: Array<{ id: string; r: EditResult; probe: string; probeLabels: string[] }> = [];
+			for (const [i, r] of edits.entries()) {
+				const id = `${SCOPES[i]}1${stepSuffix}`;
+				notes[id] = r.notes;
+				if (treesEqual(r.tree, curH)) continue; // KEEP_BASE
+				const same = cands.find((c) => treesEqual(c.r.tree, r.tree));
+				const baseProbe = same ? same.probe : `${arm}probe_${id}`;
+				cands.push({ id, r, probe: baseProbe, probeLabels: this.probeLabels(baseProbe, probes) });
+			}
+			allCands.push(...cands);
+			if (!cands.length) return { next: curH, probe: null as string | null, composeNotes: "KEEP_BASE -> every editor kept the harness" };
+
+			const uniqueProbes = new Map<string, Tree>();
+			for (const c of cands) for (const lab of c.probeLabels) if (!uniqueProbes.has(lab)) uniqueProbes.set(lab, c.r.tree);
+			let probed = 0;
+			const probeMsg = () => `testing ${cands.length} candidate${cands.length > 1 ? "s" : ""} (${probed}/${uniqueProbes.size} runs)`;
+			st("probe", probeMsg());
+			await Promise.all(
+				[...uniqueProbes].map(([lab, tree]) =>
+					this.execute(task, tree, lab).then(() => {
+						probed++;
+						st("probe", probeMsg());
+					}),
+				),
+			);
+
+			const compCount = mode === "parallel" ? k : 1;
+			st("compose", compCount > 1 ? `running ${compCount} independent composers` : "keeping only the edits the runs support");
+			const composers = await Promise.all(
+				Array.from({ length: compCount }, (_, idx) => {
+					const j = idx + 1;
+					const cLabel = `compose${j}${stepSuffix}`;
+					return this.editor(
+						scope,
+						cLabel,
+						prompt("compose").replaceAll("{j}", String(j)).replaceAll("{k}", String(compCount)),
+						async (ctx) => {
+							await this.baseContext(task, ctx, curRefs, lib);
+							for (const c of cands) {
+								const pd = join(ctx, "pool", c.id);
+								writeTree(c.r.tree, join(pd, "harness"));
+								writeText(join(pd, "diff.patch"), treeDiff(curH, c.r.tree) || "(identical to current harness)");
+								writeText(join(pd, "notes.md"), c.r.notes);
+								this.writePoolRollouts(task, pd, c.probeLabels);
+							}
+						},
+						curH,
+						task.hiddenMarkers,
+					).then((res) => ({ label: cLabel, res }));
+				}),
+			);
+			for (const c of composers) notes[c.label] = c.res.notes;
+
+			if (composers.length === 1) {
+				const chosen = composers[0].res.tree;
+				const reused = cands.find((c) => treesEqual(c.r.tree, chosen));
+				return { next: chosen, probe: reused ? reused.probeLabels[0] : null, composeNotes: composers[0].res.notes };
+			}
+
+			// Parallel k > 1: deduplicate non-base compositions, probe distinct ones, then run the
+			// anonymized selector (Harness² §2.2) so composer order/identity never biases selection.
+			const uniqueComps: Array<{ hash: string; tree: Tree; probeLabels: string[]; sourceNotes: string }> = [];
+			for (const c of composers) {
+				if (treesEqual(c.res.tree, curH)) continue;
+				const h = treeHash(c.res.tree);
+				if (uniqueComps.some((u) => u.hash === h)) continue;
+				const reused = cands.find((x) => treesEqual(x.r.tree, c.res.tree));
+				const pLabels = reused ? reused.probeLabels : this.probeLabels(`${arm}comp_${uniqueComps.length + 1}${stepSuffix}`, probes);
+				uniqueComps.push({ hash: h, tree: c.res.tree, probeLabels: pLabels, sourceNotes: c.res.notes });
+			}
+			if (!uniqueComps.length) return { next: curH, probe: null, composeNotes: composers.map((c) => c.res.notes).join("\n\n") };
+			if (uniqueComps.length === 1) {
+				const only = uniqueComps[0];
+				return { next: only.tree, probe: only.probeLabels[0], composeNotes: only.sourceNotes };
+			}
+
+			// Probe any composed harnesses not already probed during candidate probing.
+			const toProbe = uniqueComps.flatMap((u) => u.probeLabels.map((lab) => ({ lab, tree: u.tree })));
+			await Promise.all(toProbe.map(({ lab, tree }) => this.execute(task, tree, lab)));
+
+			// Anonymize deterministically by content hash (independent of composer index).
+			const ordered = [...uniqueComps].sort((a, b) => a.hash.localeCompare(b.hash));
+			const anonMap: Record<string, { tree: Tree; probe: string; notes: string }> = {};
+			const anonEntries = ordered.map((u, idx) => {
+				const id = `candidate_${String.fromCharCode(65 + idx)}`;
+				anonMap[id] = { tree: u.tree, probe: u.probeLabels[0], notes: u.sourceNotes };
+				return { id, u };
+			});
+			st("compose", `anonymized selector choosing among ${anonEntries.length} candidates`);
+			const sel = await this.editor(
+				scope,
+				`select${stepSuffix}`,
+				prompt("select"),
+				async (ctx) => {
+					await this.baseContext(task, ctx, curRefs, lib);
+					for (const { id, u } of anonEntries) {
+						const pd = join(ctx, "pool", id);
+						writeTree(u.tree, join(pd, "harness"));
+						writeText(join(pd, "diff.patch"), treeDiff(curH, u.tree) || "(identical to current harness)");
+						this.writePoolRollouts(task, pd, u.probeLabels);
+					}
+				},
+				curH,
+				task.hiddenMarkers,
+			);
+			notes[`select${stepSuffix}`] = sel.notes;
+			const picked = parseSelection(
+				sel.notes,
+				Object.fromEntries(Object.entries(anonMap).map(([id, v]) => [id, v.tree])),
+				curH,
+			);
+			const hit = anonMap[picked.chosen];
+			return {
+				next: picked.tree,
+				probe: hit ? hit.probe : null,
+				composeNotes: `${sel.notes}\n\n${hit ? hit.notes : ""}`.trim(),
+			};
+		};
+
+		if (k > 1 && mode === "sequential") {
+			let curH = H;
+			let curRefs = [...refLabels];
+			const stepNotes: string[] = [];
+			for (let s = 1; s <= k; s++) {
+				const step = await runStep(s, curH, curRefs);
+				stepNotes.push(`### Step ${s}/${k}\n${step.composeNotes}`);
+				if (treesEqual(step.next, curH)) break;
+				curH = step.next;
+				adoptedProbe = step.probe;
+				if (s < k) {
+					const nextLab = step.probe ?? `${arm}seq_${s}`;
+					if (!step.probe) await this.execute(task, curH, nextLab);
+					curRefs = [...curRefs, nextLab];
+				}
+			}
+			adopted = curH;
+			composeSummaryNotes = stepNotes.join("\n\n");
+		} else {
+			const step = await runStep(1, H, refLabels);
+			adopted = step.next;
+			adoptedProbe = step.probe;
+			composeSummaryNotes = step.composeNotes;
 		}
-		const notes: Record<string, string> = Object.fromEntries(edits.map((r, i) => [`${SCOPES[i]}1`, r.notes]));
-		if (!cands.length) {
+
+		if (!allCands.length) {
 			this.d.log(`[${task.id}] every editor kept the base harness; nothing to compose`);
 			return { ...base, notes };
 		}
-		const probes = [...new Set(cands.map((c) => c.probe))];
-		let probed = 0;
-		const probeMsg = () => `testing ${probes.length} candidate${probes.length > 1 ? "s" : ""} (${probed}/${probes.length})`;
-		st("probe", probeMsg());
-		await Promise.all(
-			probes.map((p) =>
-				this.execute(task, cands.find((c) => c.probe === p)!.r.tree, p).then(() => {
-					probed++;
-					st("probe", probeMsg());
-				}),
-			),
-		);
-		st("compose", "keeping only the edits the runs support");
-		const comp = await this.editor(
-			scope,
-			"compose1",
-			prompt("compose").replaceAll("{j}", "1").replaceAll("{k}", "1"),
-			async (ctx) => {
-				await this.baseContext(task, ctx, ["ref1"], lib);
-				for (const c of cands) {
-					const pd = join(ctx, "pool", c.id);
-					writeTree(c.r.tree, join(pd, "harness"));
-					const v = this.view(task, c.probe);
-					writeText(join(pd, "diff.patch"), treeDiff(H, c.r.tree) || "(identical to current harness)");
-					writeText(join(pd, "notes.md"), c.r.notes);
-					writeText(join(pd, "rollout.md"), v.trajectory);
-					writeText(join(pd, "deliverable.diff"), v.deliverable);
-				}
-			},
-			H,
-			task.hiddenMarkers,
-		);
-		notes.compose1 = comp.notes;
-		const adopted = comp.tree; // k = 1: the composed harness is adopted directly
 		writeJson(join(this.dir, scope, "adopted.json"), adopted);
 
 		// How the library took part: cited by name, material reused (provenance), and whether
 		// that material survived probe + compose into the adopted harness.
 		const entries = (lib?.entries() ?? []).filter((x) => x !== task.id);
 		const provAdopted = lib && !treesEqual(adopted, H) ? provenance(adopted, H, lib, entries) : {};
-		const provCands = cands.map((c) => (lib ? provenance(c.r.tree, H, lib, entries) : {}));
-		const cited = lib ? lib.cited([...edits.map((r) => r.notes), comp.notes].join("\n")) : [];
-		const keptLines = comp.notes.split("\n").filter((l) => /^[\s>*`-]*(kept|revised)\b/i.test(l)).join("\n");
+		const provCands = allCands.map((c) => (lib ? provenance(c.r.tree, H, lib, entries) : {}));
+		const cited = lib ? lib.cited([...allEdits.map((r) => r.notes), composeSummaryNotes].join("\n")) : [];
+		const keptLines = composeSummaryNotes.split("\n").filter((l) => /^[\s>*`-]*(kept|revised|select)\b/i.test(l)).join("\n");
 		const citedKept = lib ? lib.cited(keptLines) : [];
 		const used: UsedEntry[] = entries
 			.map((e) => {
@@ -542,14 +723,14 @@ export class Job {
 		const summary: TaskSummary = { ...base, adoptedChanged: !treesEqual(adopted, H), adopted, notes, provenance: provAdopted, used };
 		if (!opts.write) return summary; // frozen library: no reflection, no update
 
-		const reuse = cands.find((c) => treesEqual(c.r.tree, adopted));
-		const finalLabel = treesEqual(adopted, H) ? "ref1" : reuse ? reuse.probe : `${arm}final1`;
+		const reuse = allCands.find((c) => treesEqual(c.r.tree, adopted));
+		const finalLabel = treesEqual(adopted, H) ? "ref1" : adoptedProbe ?? (reuse ? reuse.probeLabels[0] : `${arm}final1`);
 		if (finalLabel === `${arm}final1`) {
 			st("check", "running the merged fix once, to see it work as a whole");
 			await this.execute(task, adopted, finalLabel);
 		}
 		st("reflect", used.length ? `writing down lessons; re-checking ${used.length} reused entr${used.length === 1 ? "y" : "ies"}` : "writing down the lessons the runs support");
-		const refl = await this.reflect(task, cands, comp.notes, adopted, finalLabel, lib, used);
+		const refl = await this.reflect(task, allCands, composeSummaryNotes, adopted, finalLabel, lib, used);
 		if (lib) {
 			const at = new Date().toISOString();
 			for (const u of used) lib.recordUse(u.entry, { job: this.id, task: task.id, at, cited: u.cited, containment: u.containment, kept: u.kept });
@@ -574,7 +755,7 @@ export class Job {
 
 	private async reflect(
 		task: Task,
-		cands: Array<{ id: string; r: EditResult; probe: string }>,
+		cands: Array<{ id: string; r: EditResult; probe: string; probeLabels?: string[] }>,
 		composeNotes: string,
 		adopted: Tree,
 		finalLabel: string,
@@ -596,13 +777,12 @@ export class Job {
 			writeText(join(rec, "reference", "ref1.rollout.md"), ref.trajectory);
 			writeText(join(rec, "reference", "ref1.deliverable.diff"), ref.deliverable);
 			for (const c of cands) {
-				const v = this.view(task, c.probe);
+				const labels = c.probeLabels?.length ? c.probeLabels : [c.probe];
 				const cd = join(rec, "candidates", c.id);
 				writeTree(c.r.tree, join(cd, "harness"));
 				writeText(join(cd, "diff.patch"), treeDiff(H, c.r.tree) || "(no change)");
 				writeText(join(cd, "notes.md"), c.r.notes);
-				writeText(join(cd, "rollout.md"), v.trajectory);
-				writeText(join(cd, "deliverable.diff"), v.deliverable);
+				this.writePoolRollouts(task, cd, labels);
 			}
 			writeText(join(rec, "compose", "compose1.notes.md"), composeNotes);
 			const fin = this.view(task, finalLabel);
@@ -627,16 +807,20 @@ export class Job {
 			}
 			this.assertNoLeak(ws, task.hiddenMarkers);
 			makeEditorAgent(join(wd, "agent"), this.d.paths.agentDir, this.d.improver, this.route(`${task.id}.reflect`));
+			const sandboxed = this.d.config.sandbox !== false && !(await sandboxProblem());
+			const auth = join(this.d.paths.agentDir, "auth.json");
 			mkdirp(od);
 			this.d.log(`[${task.id}] reflector: working`);
 			const r = await runPi({
 				agentDir: join(wd, "agent"),
+				...(sandboxed ? { sandbox: { writable: [wd, auth], network: true } } : {}),
 				cwd: ws,
 				prompt: prompt("reflect"),
 				model: this.d.improver,
 				eventsPath: join(od, "events.jsonl"),
 				timeoutSec: this.d.config.editorTimeoutSec,
 				flags: EDITOR_FLAGS,
+				loopGuard: this.d.config.editorLoopGuard !== false,
 				signal: this.d.signal,
 				command: this.d.config.piCommand,
 			});
@@ -703,6 +887,17 @@ function keptHedge(line: string): string | null {
 	const component = parts.length >= 3 ? parts[1] : line;
 	const h = HEDGE.exec(component);
 	return h ? h[0] : null;
+}
+
+/** Parse the anonymized selector's `<notes>` output (`SELECT <id>` or `KEEP_BASE`). */
+export function parseSelection(notes: string, candidates: Record<string, Tree>, base: Tree): { chosen: string; tree: Tree } {
+	for (const raw of notes.split("\n")) {
+		const line = raw.replace(/^[\s>*`-]+/, "").trim();
+		if (/^KEEP_BASE\b/i.test(line)) return { chosen: "KEEP_BASE", tree: base };
+		const m = /^SELECT\s+([A-Za-z0-9_-]+)/i.exec(line);
+		if (m && m[1] in candidates) return { chosen: m[1], tree: candidates[m[1]] };
+	}
+	return { chosen: "KEEP_BASE", tree: base };
 }
 
 /**

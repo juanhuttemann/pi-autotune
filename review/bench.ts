@@ -1,18 +1,27 @@
 #!/usr/bin/env node
-// Accuracy benchmark: runs held-out task folders with checks under two harness overlays
-// (current installed aster overlay vs empty baseline), alternates arms, and reports scores.
-// Usage: node review/bench.ts [bench-dir] [--runs N] [--model provider/id] [--arms current,baseline] [--only id,id]
-import { mkdtempSync } from "node:fs";
+// Accuracy & efficiency benchmark: runs held-out task folders with checks under two or more
+// harness overlays (empty baseline, current installed, or --overlay name=file), alternates
+// arms, prints scores + process metrics, and appends structured records to
+// review/metrics/history.jsonl (unless --no-record).
+//
+// Usage:
+//   node review/bench.ts [bench-dir] [--runs N] [--model provider/id]
+//     [--arms baseline,current] [--overlay name=path] [--only id,id]
+//     [--round R] [--why "what changed and why"] [--keep] [--no-record]
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Paths } from "../src/config.ts";
-import { Job } from "../src/engine.ts";
+import { Job, type RunMeta } from "../src/engine.ts";
 import { checkExtensions } from "../src/extcheck.ts";
 import { activeOverlay } from "../src/install.ts";
 import { Limiter } from "../src/proxy.ts";
 import { median, permTest } from "../src/stats.ts";
-import { loadFolderTasks, type Task } from "../src/tasks.ts";
-import { readJson, rmrf } from "../src/util.ts";
+import { extensionNames } from "../src/surface.ts";
+import { loadFolderTasks } from "../src/tasks.ts";
+import { readJson, rmrf, stamp } from "../src/util.ts";
+import { appendHistory, type BenchRecord, countExtensionFires, HISTORY_PATH, overlayMechanisms } from "./metrics.ts";
 import { loadOverlay } from "./overlays.ts";
 
 const argv = process.argv.slice(2);
@@ -26,6 +35,10 @@ const opt = (name: string, dflt: string | null = null) => {
 const flag = (name: string) => argv.includes(name);
 const benchDir = argv[0] && !argv[0].startsWith("--") ? argv[0] : "review/bench";
 const runs = Math.max(1, Number(opt("--runs", "3")));
+const roundTag = opt("--round", "untagged") ?? "untagged";
+const whyNote = opt("--why", "") ?? "";
+const noRecord = flag("--no-record");
+
 const overlayArgs: Record<string, Record<string, string>> = {};
 for (let i = 0; i < argv.length; i++) {
 	if (argv[i] === "--overlay" && argv[i + 1]) {
@@ -99,6 +112,10 @@ interface RunRow {
 	frac: number;
 	secs: number;
 	skillReads: number;
+	extensionFires: number;
+	extensionErrors: number;
+	firstInputTokens: number | null;
+	outputTokens: number;
 	leaks: number;
 	toolCalls: number;
 	toolErrors: number;
@@ -108,6 +125,14 @@ interface RunRow {
 }
 const results = new Map<string, Map<string, RunRow[]>>();
 const t0 = Date.now();
+const runId = `bench-${stamp()}`;
+let commit = "unknown";
+try {
+	commit = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+} catch {
+	/* outside git */
+}
+
 try {
 	for (const task of tasks) {
 		const byArm = new Map<string, RunRow[]>();
@@ -119,7 +144,11 @@ try {
 				const label = `${arm}_${i}`;
 				await job.execute(task, overlays[arm], label);
 				const g = job.grade(task, label);
-				const meta = readJson<{ secs?: number; skillReads?: number; leaks?: string[]; final?: string; toolCalls?: number; toolErrors?: number; requests?: number }>(join(job.dir, "tasks", task.id, "runs", label, "meta.json"), {});
+				const runDir = join(job.dir, "tasks", task.id, "runs", label);
+				const meta = readJson<Partial<RunMeta>>(join(runDir, "meta.json"), {});
+				const eventsFile = join(runDir, "events.jsonl");
+				const eventsText = existsSync(eventsFile) ? readFileSync(eventsFile, "utf8") : "";
+				const hasExt = extensionNames(overlays[arm]).length > 0;
 				const passed = g?.passed ?? 0;
 				const total = g?.total ?? 0;
 				const row: RunRow = {
@@ -130,6 +159,10 @@ try {
 					frac: total ? passed / total : 0,
 					secs: meta.secs ?? 0,
 					skillReads: meta.skillReads ?? 0,
+					extensionFires: countExtensionFires(eventsText, meta.tools ?? {}, hasExt),
+					extensionErrors: meta.extensionErrors?.length ?? 0,
+					firstInputTokens: meta.firstInputTokens ?? null,
+					outputTokens: meta.outputTokens ?? 0,
 					leaks: meta.leaks?.length ?? 0,
 					toolCalls: meta.toolCalls ?? 0,
 					toolErrors: meta.toolErrors ?? 0,
@@ -149,10 +182,14 @@ try {
 }
 
 const pct = (n: number) => `${Math.round(n * 1000) / 10}%`;
+const round1 = (n: number) => Math.round(n * 10) / 10;
 console.log(`\n# Harness accuracy benchmark (${runs} run${runs === 1 ? "" : "s"} per arm, model ${model})`);
 console.log(`\n| Task | ${arms.map((a) => `${a} mean (perfect)`).join(" | ")} | p |`);
 console.log(`|---|${arms.map(() => "---").join("|")}|---|`);
 const fracs: Record<string, number[]> = Object.fromEntries(arms.map((a) => [a, []]));
+const records: BenchRecord[] = [];
+const now = new Date().toISOString();
+
 for (const task of tasks) {
 	const cells: string[] = [];
 	const fs: Record<string, number[]> = {};
@@ -165,21 +202,97 @@ for (const task of tasks) {
 		const perfect = arr.filter((f) => f === 1).length;
 		cells.push(`${pct(mean)} (${perfect}/${arr.length})`);
 	}
-	const p = arms.length === 2 && fs[arms[0]].length && fs[arms[1]].length ? permTest(fs[arms[0]], fs[arms[1]]) : null;
-	console.log(`| ${task.id} | ${cells.join(" | ")} | ${p === null ? "n/a" : p.toFixed(3)} |`);
+	const pVal = arms.length === 2 && fs[arms[0]].length && fs[arms[1]].length ? permTest(fs[arms[0]], fs[arms[1]]) : null;
+	console.log(`| ${task.id} | ${cells.join(" | ")} | ${pVal === null ? "n/a" : pVal.toFixed(3)} |`);
+	for (const arm of arms) {
+		const rows = results.get(task.id)!.get(arm)!;
+		const arr = rows.map((r) => r.frac);
+		const mean = arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+		const inToks = rows.map((r) => r.firstInputTokens).filter((x): x is number => x !== null);
+		const files = Object.keys(overlays[arm]).sort();
+		records.push({
+			kind: "bench",
+			ts: now,
+			runId,
+			commit,
+			round: roundTag,
+			model,
+			task: task.id,
+			arm,
+			runs: rows.length,
+			meanPct: round1(mean * 100),
+			perfect: arr.filter((f) => f === 1).length,
+			passedSum: rows.reduce((a, r) => a + r.passed, 0),
+			totalSum: rows.reduce((a, r) => a + r.total, 0),
+			medianSecs: round1(median(rows.map((r) => r.secs)) ?? 0),
+			toolCalls: rows.reduce((a, r) => a + r.toolCalls, 0),
+			toolErrors: rows.reduce((a, r) => a + r.toolErrors, 0),
+			skillReads: rows.reduce((a, r) => a + r.skillReads, 0),
+			extensionFires: rows.reduce((a, r) => a + r.extensionFires, 0),
+			extensionErrors: rows.reduce((a, r) => a + r.extensionErrors, 0),
+			medianFirstInputTokens: inToks.length ? Math.round(median(inToks) ?? 0) : null,
+			outputTokens: rows.reduce((a, r) => a + r.outputTokens, 0),
+			leaks: rows.reduce((a, r) => a + r.leaks, 0),
+			pValue: pVal,
+			overlayFiles: files,
+			mechanisms: overlayMechanisms(files),
+			why: whyNote,
+			source: "bench.ts",
+		});
+	}
 }
-if (arms.length === 2) console.log(`\nPooled permutation p = ${permTest(fracs[arms[0]], fracs[arms[1]]).toFixed(4)}`);
-console.log("\n| Arm | runs | mean | perfect | total passed | median time | tool calls | tool errors | skill reads | leaks |");
-console.log("|---|---|---|---|---|---|---|---|---|---|");
+const pooledP = arms.length === 2 ? permTest(fracs[arms[0]], fracs[arms[1]]) : null;
+if (pooledP !== null) console.log(`\nPooled permutation p = ${pooledP.toFixed(4)}`);
+console.log("\n| Arm | runs | mean | perfect | total passed | median time | tool calls | tool errors | skill reads | ext fires | med in-tok | leaks |");
+console.log("|---|---|---|---|---|---|---|---|---|---|---|---|");
 for (const arm of arms) {
 	const rows = tasks.flatMap((t) => results.get(t.id)!.get(arm)!);
 	const arr = rows.map((r) => r.frac);
 	const mean = arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
 	const passedSum = rows.reduce((a, r) => a + r.passed, 0);
 	const totalSum = rows.reduce((a, r) => a + r.total, 0);
+	const inToks = rows.map((r) => r.firstInputTokens).filter((x): x is number => x !== null);
+	const medInTok = inToks.length ? Math.round(median(inToks) ?? 0) : null;
+	const extFires = rows.reduce((a, r) => a + r.extensionFires, 0);
 	console.log(
-		`| ${arm} | ${rows.length} | ${pct(mean)} | ${arr.filter((f) => f === 1).length}/${rows.length} | ${passedSum}/${totalSum} | ${median(rows.map((r) => r.secs))}s | ${rows.reduce((a, r) => a + r.toolCalls, 0)} | ${rows.reduce((a, r) => a + r.toolErrors, 0)} | ${rows.reduce((a, r) => a + r.skillReads, 0)} | ${rows.reduce((a, r) => a + r.leaks, 0)} |`,
+		`| ${arm} | ${rows.length} | ${pct(mean)} | ${arr.filter((f) => f === 1).length}/${rows.length} | ${passedSum}/${totalSum} | ${median(rows.map((r) => r.secs))}s | ${rows.reduce((a, r) => a + r.toolCalls, 0)} | ${rows.reduce((a, r) => a + r.toolErrors, 0)} | ${rows.reduce((a, r) => a + r.skillReads, 0)} | ${extFires} | ${medInTok ?? "n/a"} | ${rows.reduce((a, r) => a + r.leaks, 0)} |`,
 	);
+	if (tasks.length > 1) {
+		const files = Object.keys(overlays[arm]).sort();
+		records.push({
+			kind: "bench",
+			ts: now,
+			runId,
+			commit,
+			round: roundTag,
+			model,
+			task: "POOLED",
+			arm,
+			runs: rows.length,
+			meanPct: round1(mean * 100),
+			perfect: arr.filter((f) => f === 1).length,
+			passedSum,
+			totalSum,
+			medianSecs: round1(median(rows.map((r) => r.secs)) ?? 0),
+			toolCalls: rows.reduce((a, r) => a + r.toolCalls, 0),
+			toolErrors: rows.reduce((a, r) => a + r.toolErrors, 0),
+			skillReads: rows.reduce((a, r) => a + r.skillReads, 0),
+			extensionFires: extFires,
+			extensionErrors: rows.reduce((a, r) => a + r.extensionErrors, 0),
+			medianFirstInputTokens: medInTok,
+			outputTokens: rows.reduce((a, r) => a + r.outputTokens, 0),
+			leaks: rows.reduce((a, r) => a + r.leaks, 0),
+			pValue: pooledP,
+			overlayFiles: files,
+			mechanisms: overlayMechanisms(files),
+			why: whyNote,
+			source: "bench.ts",
+		});
+	}
+}
+if (!noRecord) {
+	appendHistory(records);
+	console.log(`\nRecorded ${records.length} row(s) to ${HISTORY_PATH} (round=${roundTag}, runId=${runId}). Run \`npm run report\` to update charts.`);
 }
 const failures = tasks.flatMap((t) =>
 	arms.flatMap((a) => results.get(t.id)!.get(a)!.filter((r) => r.frac < 1).map((r) => ({ t: t.id, ...r }))),

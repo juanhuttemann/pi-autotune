@@ -1,47 +1,65 @@
 # Changelog
 
+All notable changes to `pi-autotune` are documented here.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual trends live in [review/PROGRESS.md](review/PROGRESS.md).
+
 ## [Unreleased]
 
-- A third editor, the mechanism editor, writes pi extensions: tools, `tool_call` and
-  `tool_result` hooks, finish checks, context and compaction. The editors get the docs and
-  examples of the running pi.
-- Extensions ship a `.check.json` and are tested in the real pi with a scripted model, with
-  and without the extension, before any model run. Broken ones used to pass validation.
-- Worker runs are sandboxed with bubblewrap where available (`"sandbox": false` turns it off).
-- Workers run your pi plus the candidate and nothing else. The bash timeout cap that was added
-  to every run is now an ordinary candidate (`review/overlays/bashcap`), and the
-  `programmable` layer, two of whose three parts did not work, is gone.
-- A block placed in `APPEND_SYSTEM.md` by hand counts as installed: reference runs include it
-  and `/learn undo` restores it.
-- Hook errors during runs are recorded and shown to the composer.
-- An editor that hits its time limit is reported as such, not as "no change".
-- `review/unattended.ts` runs review rounds without supervision: the autotune-loop skill in pi,
-  sandboxed in a private copy, gated by the tests, delivered on its own branch.
-- `review/overlay.ts` checks, installs and undoes overlay candidates; the bench refuses unknown
-  arms and overlays whose extensions do not work.
+### Added
+- **Editor reliability, full Pi surface & Harness² `k > 1` parity (M2–M4, 2026-12-25):**
+  - Added live RPC repeat-call loop breaker (`src/loopguard.ts` + `runPiRpc()` in `src/pi.ts`) that detects degenerate editor repetition (Round 11's 270× grep loop) and sends `steer` → `abort` over Pi's RPC channel; sandboxed editor & reflector sessions in bubblewrap.
+  - Added `rollout_evidence` trigger-grounding validation to `src/extcheck.ts` so extension checks verify their trigger string actually occurred in the reference rollout before running Pi.
+  - Added true turn-by-turn RPC session replay (`Task.turns` + `runPiRpc()` in `src/pi.ts`), sending multi-turn session prompts sequentially (`prompt` → `agent_settled` → next turn) instead of flattening all turns into one message.
+  - Expanded editable overlay surface (`src/surface.ts`, `src/agentdir.ts`, `src/install.ts`) with Pi prompt templates (`prompts/<name>.md`) and allowlisted runtime settings (`settings.overlay.json` merged into `settings.json`: `defaultTools` +/- deltas incl. `+codemode`/`+tool_search`/`+grep`/`+find`, `codemode`, `defaultThinkingLevel`, `compaction`), backed up & restored cleanly by `/learn undo`.
+  - Added Pi SDK subagent (`prompts/patterns/subagent-tool.ts`) and persistent memory (`prompts/patterns/memory-context.ts`) worked patterns, and expanded `REFERENCE_DOCS` to 9 Pi docs (`sdk.md`, `rpc.md`, `codemode.md`, `prompt-templates.md`, `skills.md`, `settings.md`, `extensions.md`, `compaction.md`, `message-types.md`).
+  - Implemented Harness² §2.2 task-level recursion (`--k`, `--mode parallel|sequential`) with anonymized selector (`prompts/select.md`) and App. E.6 multi-run probes (`--probes <n>`).
+- **Roadmap & visual telemetry (M1, 2026-12-25):**
+  - Added phased [ROADMAP.md](ROADMAP.md) covering governance, editor reliability, full Pi platform leverage (SDK/RPC/templates/codemode/settings/subagents), Harness² paper parity (`k > 1`, anonymized selector, 8 components), and unsaturated open-world benchmarks.
+  - Added structured append-only benchmark/round metrics log (`review/metrics/history.jsonl`) and shared schema (`review/metrics.ts`); `review/bench.ts` now persists every run automatically (`--round`, `--why`, `--no-record`) and tracks extension fires, extension errors, and input/output tokens.
+  - Added zero-dependency visual report generator (`review/report.ts`, `npm run report`) producing `review/charts/accuracy-over-time.svg`, `review/charts/efficiency-over-time.svg`, `review/charts/timeline-and-mechanisms.svg`, and `review/PROGRESS.md` with annotated "why" markers.
+- **Mechanism editor & code-checked extensions (Round 10, 2026-12-24):**
+  - Added a third editor scope (`prompts/propose_mech.md`) that writes Pi extensions: tools, `tool_call`/`tool_result` hooks, finish checks (`agent_before_settle`), context and compaction hooks. Editors receive the running Pi's docs and worked examples (`prompts/example/`).
+  - Extensions ship a `.check.json` and are executed in the real Pi with a scripted canary model (`src/extcheck.ts`, `src/canary.ts`), both with and without the extension, before any model budget is spent.
+  - Added Linux `bubblewrap` worker sandboxing (`src/sandbox.ts`, disabled with `"sandbox": false`).
+  - Added `review/unattended.ts` to run sandboxed, test-gated review rounds on a local branch (`--rounds 0` for continuous mode, `--push-on-gain` to push only when validated gains are found).
+  - Added `review/overlay.ts` (`check`, `install`, `undo`, `status`) and `review/overlays/` candidates (`bashcap`, `efficiency`, `shipwhen`).
+- **Benchmark suite & tasks (Rounds 6–10, 2026-12-19 – 2026-12-24):**
+  - Added reusable held-out accuracy benchmark (`review/bench.ts`) with alternating arms, permutation tests, tool-call/error metrics, and `--keep` record retention.
+  - Added held-out benchmark tasks `b1`–`b27` (including premise-trap `b26` and constraint-solver efficiency task `b27`) and training tasks `t1`–`t10` (including spiral-shape `t10`).
+- **Autotune review loop skill (Round 9, 2026-12-24):**
+  - Added `.agents/skills/autotune-loop/` (`SKILL.md`, `references/paper-method.md`, `references/loop-quirks.md`) encoding the Harness² self-improvement loop.
 
-- Grader details now keep stderr alongside the JSON score line, so benchmark and
-  report failures show why a check failed instead of only the last JSON line.
-- Held-out verification progress stays on the `verify` step while the library
-  ablation runs internal training passes (no checklist rewind).
-- The pi child settle watcher now kills a finished-but-lingering process after 5s
-  instead of 60s; events are already on disk when `agent_settled` arrives.
-- Added a reusable accuracy benchmark (`review/bench.ts`) with held-out task folders
-  for comparing harness overlays against an empty baseline; consolidated the system
-  prompt/skills to a lean, task-agnostic rewrite.
-- `treeDiff` now emits GNU-compatible unified-diff hunk headers (",count" omitted for single
-  lines, `0,0` for empty sides), so diffs fed to models and `git apply` are well-formed.
-- `/learn --verify` and `--runs` without a value are rejected instead of silently skipping
-  the measurement; `--yes` skips the new cost confirmation for `--verify`.
-- The session-start snapshot runs under a time budget and leaves no half-written state,
-  so the first request of a session never stalls on it.
-- Skill-collision checks are refreshed from the live config before every task, so a skill
-  created while a `/learn` runs is still caught.
-- `runProc` stops accumulating captured output once the cap is reached, instead of building
-  the whole stream in memory for callers that only stream it to a file.
-- `looksLocal` also recognises 172.16/12 and IPv6 unique-link-local addresses as local.
-- The per-provider concurrency limit is documented as applying to both whole runs and
-  individual requests; the ledger records a hash of each adopted harness.
+### Changed
+- **Continuous loop & push-on-gains discipline (2026-12-25):**
+  - Updated `autotune-loop` `SKILL.md` to run continuously across roadmap items instead of stopping after one round to ask, to require `CHANGELOG.md` and visual report updates, and to push commits only when validated gains are found.
+  - Removed benchmark phrasing ("the grade") from `review/overlays/shipwhen/overlay.json`.
+- **Mechanism editor prompt (Round 11, 2026-12-25):**
+  - Added session-budget pressure and mandatory rollout trigger-shape verification to `prompts/propose_mech.md` (validated on clean `t10` rollout: stopped dead-code extension; dirty `b27` rollout exposed a non-deterministic repetition loop targeted for M2).
+- **Honest worker arms (Round 10, 2026-12-24):**
+  - Workers run the user's Pi plus the candidate overlay and nothing else. Moved the bash timeout cap to an ordinary candidate (`review/overlays/bashcap`) and removed the unverified `programmable` layer.
+- **Lean consolidation & settle grace (Rounds 5–6, 2026-12-19):**
+  - Updated consolidator prompt to prefer lean overlays and concise task-agnostic skills.
+  - Reduced Pi child settle watcher grace from 60s to 5s.
+
+### Fixed
+- **Registry-qualified model refs (Round 9, 2026-12-24):** `resolveRole` in `src/index.ts` now stores `${model.provider}/${model.id}` so slash-containing model IDs (e.g. `inference-loan/arc-inference/qwen4-35b-a3b-unlocked`) do not drop their real provider.
+- **Workspace-less task folders (Round 9, 2026-12-24):** `loadFolderTasks` treats a missing `workspace/` directory as an empty starting directory instead of throwing.
+- **Hand-placed `APPEND_SYSTEM.md` tracking (Round 10, 2026-12-24):** A marked block placed in `APPEND_SYSTEM.md` by hand now counts as active in reference runs and is restored by `/learn undo`.
+- **Hook errors & editor timeouts (Round 10, 2026-12-24):** Extension hook errors are recorded as `extensionErrors` / `[HARNESS ERROR]`; editors hitting their timeout record `TIMED OUT` instead of masquerading as `KEEP_BASE`; side-requests from `pi-memory` are no longer counted as agent turns in canary checks.
+- **Overlay-owned skill collisions (Round 7, 2026-12-19):** Added `ValidateOpts.ownedSkills` so the consolidator no longer drops skills that `pi-autotune` itself installed.
+- **Consolidator evidence gate & fallback reporting (Rounds 2–3, 2026-12-19):** Scoped the hedge gate strictly to the component field (between arrows) and extracted `<notes>` before prepending `FALLBACK (validator: ...)` so fallback reasons are never lost.
+- **Driver & verification fixes (Rounds 1, 5, 2026-12-19):** `review/drive-learn.mjs` treats the custom report message as completion instead of waiting for idle timeout; `src/tasks.ts` keeps stderr alongside JSON grader output; `src/index.ts` prevents library ablation sub-stages from rewinding the `verify` progress step.
+- **Diff headers, arg validation, snapshot budget, live skill refresh (2026-12-18):**
+  - `treeDiff` emits GNU-compatible unified-diff hunk headers.
+  - `/learn --verify` and `--runs` require values; `--yes` skips `--verify` cost confirmation.
+  - Session-start snapshot runs under a 5s budget and cleans up partial state on expiry.
+  - Skill-collision checks refresh from the live config before each task.
+  - `runProc` stops accumulating stdout once `maxCapture` is reached; `looksLocal` recognizes `172.16/12` and IPv6 ULA; ledger records adopted harness hashes.
+
+### Benchmarks & Validated Findings
+- **Round 9 (`shipwhen` rule on `b27`):** Replicated efficiency gain — cut tool calls ~58% (`33→14`, `75→31` over `n=2+1`) and tool errors ~67% (`10→2`) at `100%` accuracy (wall-clock unchanged).
+- **Rounds 6–9 (saturation & bloat findings):** Empty baseline scores `96–100%` on `b1`–`b26`; bloated prompt rules hurt accuracy (`100%→96.8%` in R6) and doubled runtime/calls on `b15-patch-apply` (`203s→429s` in R8).
 
 ## [0.1.0] - 2026-11-19
 
@@ -58,7 +76,7 @@ First release.
   a running job.
 - An evolving experience library, the paper's harnessing-level recursion. Entries are
   reused selectively and re-verified. Every reuse is tracked (cited, provenance, survived
-  probes). Reused entries are revised with new evidence, and contradicted or superseded
+  the probes). Reused entries are revised with new evidence, and contradicted or superseded
   ones are retired. Each report shows how the improvement process learned, and
   `--verify` runs the w/o-library ablation on held-out tasks.
 - Per-provider request limit, enforced by a local proxy for every pi process the tool

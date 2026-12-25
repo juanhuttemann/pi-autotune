@@ -1,7 +1,7 @@
-# Loop quirks — operational knowledge from review rounds 1–8
+# Loop quirks — operational knowledge from review rounds 1–11 & M1–M4
 
-Accumulated from `review/REVIEW.md`. Read before driving jobs or bench runs;
-update this file when a round discovers a new quirk.
+Accumulated from `review/REVIEW.md` and M1–M4 engineering. Read before driving jobs or
+bench runs; update this file when a round discovers a new quirk.
 
 ## Driving jobs (drive-learn.mjs + pi RPC)
 
@@ -135,15 +135,39 @@ update this file when a round discovers a new quirk.
   540` instead — so it never fired and the composer dropped it (round 10 addendum 2). Before
   believing an extension candidate, confirm its trigger shape actually appears in a recorded
   trajectory, not just in its own check file.
-- **The mech editor can enter a degenerate repetition loop.** On a dirty b27 rollout it ran the
-  SAME grep 270+ times (call #68 to #566) and timed out with nothing written — 0 writes to
-  `context/harness/` in 566 calls (round 11). Prompt guidance alone does not break the loop;
-  a repeat-call guard in the editor loop is the candidate fix. Watch for identical consecutive
-  commands when an editor trial times out.
-- **Workers run in bubblewrap** (`"sandbox": false` in the config turns it off): the
-  system is read-only, writes to the home folder are discarded, `/tmp` starts empty.
+- **The mech editor can enter a degenerate repetition loop — now guarded by `LoopGuard`.**
+  On a dirty b27 rollout it ran the SAME grep 270+ times (call #68 to #566) and timed out
+  with nothing written (round 11). `src/loopguard.ts` + `runPiRpc()` in `src/pi.ts` now
+  watch editor tool calls live over RPC, send a `steer` message after 3 consecutive / 4
+  window repeats, and `abort` after persistent loops (`LOOP_ABORTED (...)` in notes,
+  `loopInterventions` in ledger). Check `loopInterventions` whenever an editor exits early.
+- **Trigger grounding (`rollout_evidence`) catches dead-code extensions before running Pi.**
+  In `.check.json`, adding `"rollout_evidence": ["<exact substring from ref1>"]` makes
+  `checkExtensions()` verify that the trigger string actually appeared in the reference
+  rollout (fixes round 10 addendum 2's dead-code `OK/PASS/FAIL` trigger).
+- **Workers AND editors run in bubblewrap** (`"sandbox": false` in the config turns it off):
+  the system is read-only, writes to the home folder are discarded, `/tmp` starts empty.
   `auth.json` stays writable so a refreshed login is not lost. Network and reads are
   open, so it protects files, not secrets.
+- **Node TypeScript-stripping runtime quirk on this host:** `/usr/bin/node` (Ubuntu
+  v22.22.1) is compiled *without* TypeScript support (`ERR_NO_TYPESCRIPT`). Always ensure
+  the fnm Node v26 binary (`/home/xh/.local/share/fnm/node-versions/v26.13.1/installation/bin`)
+  is first on `PATH` before running `npm test`, `npm run report`, `review/bench.ts`, or
+  `review/unattended.ts`.
+- **Bench metrics & charts stay in sync automatically:** pass `--round <N> --why "<reason>"`
+  to `review/bench.ts` so runs append to `review/metrics/history.jsonl` (including `ext fires`
+  and `med in-tok`), then run `npm run report` (`node review/report.ts`) to rebuild
+  `review/PROGRESS.md` and `review/charts/*.svg`. Use `--no-record` for throwaway smoke runs.
+- **Unattended continuous mode & conditional push:** `review/unattended.ts start` now defaults
+  to `--rounds 0` (continuous until `--hours` or `stop`). Pass `--push-on-gain` to let the
+  trusted outer runner push `autotune/auto-<stamp>` **only** when `hasValidatedGain()` sees
+  both a new `outcome: "gain"` round record AND paired `n >= 3` `bench.ts` data beating baseline.
+  Its gate also requires `CHANGELOG.md` updates when `src/` or `prompts/` changed, and
+  `review/PROGRESS.md` regeneration when `review/metrics/history.jsonl` changed.
+- **Overlay surface includes prompt templates and runtime settings:** `prompts/<name>.md`
+  (with `ownedPrompts` collision exemption) and `settings.overlay.json` (allowlisted
+  `defaultTools` +/- deltas, `codemode`, `defaultThinkingLevel`, `compaction` merged into
+  `settings.json` and restored byte-for-byte on `/learn undo`).
 - overlayfs cannot layer over a tmpfs (`/tmp` on WSL): bwrap says `Invalid argument`.
 - The npm pi in `node_modules` starts in ~4s, the installed Pi-Bolt in ~0.1s. Tests use
   the npm one; `review/overlay.ts` uses `pi` from PATH.

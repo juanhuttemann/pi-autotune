@@ -38,6 +38,11 @@ export interface CheckCase {
 	files?: Record<string, string>;
 	steps: CheckStep[];
 	expect: CheckExpect;
+	/**
+	 * Optional exact substrings that must appear in the reference rollout (M2 trigger-grounding
+	 * check): prevents dead-code extensions tuned to imagined output shapes (Round 10 addendum 2).
+	 */
+	rollout_evidence?: string[];
 }
 
 const EXPECT: Record<keyof CheckExpect, "string" | "boolean"> = {
@@ -92,7 +97,15 @@ export function parseChecks(text: string): { cases: CheckCase[]; errs: string[] 
 			errs.push(`${at}: is_error, contains and not_contains describe the last tool result, so the case needs a step`);
 			continue;
 		}
-		cases.push({ name: c.name, prompt: typeof c.prompt === "string" ? c.prompt : undefined, files: files as Record<string, string>, steps: steps as CheckStep[], expect: expect as CheckExpect });
+		let rollout_evidence: string[] | undefined;
+		if (c.rollout_evidence !== undefined) {
+			if (!Array.isArray(c.rollout_evidence) || !c.rollout_evidence.every((x) => typeof x === "string" && x.trim().length > 0)) {
+				errs.push(`${at}: "rollout_evidence" must be an array of non-empty strings copied from the reference rollout`);
+				continue;
+			}
+			rollout_evidence = c.rollout_evidence;
+		}
+		cases.push({ name: c.name, prompt: typeof c.prompt === "string" ? c.prompt : undefined, files: files as Record<string, string>, steps: steps as CheckStep[], expect: expect as CheckExpect, rollout_evidence });
 	}
 	return { cases, errs };
 }
@@ -160,6 +173,8 @@ export interface ExtCheckOpts {
 	base: string;
 	command?: string[];
 	timeoutMs?: number;
+	/** Reference rollout text, used to verify `rollout_evidence` trigger shapes actually occurred. */
+	rollout?: string;
 }
 
 async function play(o: ExtCheckOpts, overlay: Tree, c: Pick<CheckCase, "prompt" | "files" | "steps">): Promise<CanaryRun> {
@@ -262,6 +277,14 @@ export async function checkExtensions(tree: Tree, o: ExtCheckOpts): Promise<stri
 		}
 		const p = parseChecks(tree[file]);
 		for (const e of p.errs) errs.push(`${file}: ${e}`);
+		if (o.rollout !== undefined) {
+			for (const c of p.cases) {
+				for (const ev of c.rollout_evidence ?? []) {
+					if (!o.rollout.includes(ev))
+						errs.push(`${file}: "${c.name}" rollout_evidence ${JSON.stringify(ev)} does not appear in the reference rollout — pick a trigger shape that actually occurred or KEEP_BASE`);
+				}
+			}
+		}
 		checks.set(n, p.cases);
 	}
 	if (errs.length) return errs; // nothing that fails here is ever executed
@@ -305,4 +328,14 @@ export interface PiReference {
 	docs: string;
 	examples: string;
 }
-export const REFERENCE_DOCS = ["extensions.md", "compaction.md", "message-types.md"];
+export const REFERENCE_DOCS = [
+	"extensions.md",
+	"sdk.md",
+	"rpc.md",
+	"codemode.md",
+	"compaction.md",
+	"prompt-templates.md",
+	"skills.md",
+	"settings.md",
+	"message-types.md",
+];

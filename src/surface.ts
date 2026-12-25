@@ -11,17 +11,26 @@ import { escapeRe, rmrf, runProc } from "./util.ts";
  *   APPEND_SYSTEM.md          appended to the system prompt, sent with EVERY request
  *   skills/<n>/SKILL.md       name + description listed in the prompt; body read on demand
  *   skills/<n>/<files>        files bundled with that skill, referenced relative to it
- *   extensions/<n>.ts         a pi extension: tools, hooks, context (or extensions/<n>/index.ts
- *                             with more .ts files next to it)
+ *   prompts/<n>.md            reusable Pi prompt template (slash command `/<n>` with $1/$@)
+ *   settings.overlay.json     allowlisted Pi runtime tuning knobs merged into settings.json
+ *                             (defaultTools +/- deltas, codemode, defaultThinkingLevel, compaction)
+ *   extensions/<n>.ts         a pi extension: tools, hooks, SDK subagents, memory, context
+ *                             (or extensions/<n>/index.ts with more .ts files next to it)
  *   extensions/<n>.check.json scripted runs that show the extension working (extcheck.ts)
  */
 const SURFACE = [
 	/^APPEND_SYSTEM\.md$/,
 	/^skills\/[a-z0-9][a-z0-9-]*\/SKILL\.md$/,
 	/^skills\/[a-z0-9][a-z0-9-]*\/[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/,
+	/^prompts\/[a-z0-9][a-z0-9-]*\.md$/,
+	/^settings\.overlay\.json$/,
 	/^extensions\/[a-z0-9][a-z0-9-]*(\.ts|\.check\.json)$/,
 	/^extensions\/[a-z0-9][a-z0-9-]*\/[a-z0-9][A-Za-z0-9_-]*\.ts$/,
 ];
+
+const KNOWN_DELTA_TOOLS = new Set(["read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "codemode", "tool_search"]);
+const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const SETTINGS_KEYS = new Set(["defaultTools", "codemode", "defaultThinkingLevel", "compaction"]);
 
 const PATH_REF = /(?<![\w/$.])((?:scripts|references|assets|templates)\/[A-Za-z0-9_.\-/]*[A-Za-z0-9_-])/g;
 const ABS_PATH = /(\/tmp\/\S*|\/home\/\S*|\/Users\/\S*|[A-Za-z]:\\\S*|pi-autotune-work\S*)/g;
@@ -36,6 +45,73 @@ export interface ValidateOpts {
 	alwaysOnMax: number;
 	/** Extensions the user's pi already has (outside the overlay this tool owns). */
 	existingExtensions?: Set<string>;
+	/** Prompt templates the user's pi already has (outside the overlay this tool owns). */
+	existingPrompts?: Set<string>;
+	/** Prompt templates this tool installed earlier; re-proposing one is allowed. */
+	ownedPrompts?: Set<string>;
+}
+
+/** Prompt template names (`prompts/<name>.md`) in this tree. */
+export function promptNames(tree: Tree): string[] {
+	return Object.keys(tree)
+		.map((r) => /^prompts\/([a-z0-9][a-z0-9-]*)\.md$/.exec(r)?.[1])
+		.filter((x): x is string => !!x);
+}
+
+/** Validate allowlisted Pi runtime tuning knobs in `settings.overlay.json`. */
+export function validateSettingsOverlay(text: string): string[] {
+	let raw: unknown;
+	try {
+		raw = JSON.parse(text);
+	} catch (e) {
+		return [`settings.overlay.json: invalid JSON: ${(e as Error).message}`];
+	}
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return ["settings.overlay.json: must be a JSON object"];
+	const obj = raw as Record<string, unknown>;
+	const errs: string[] = [];
+	for (const k of Object.keys(obj)) {
+		if (!SETTINGS_KEYS.has(k)) errs.push(`settings.overlay.json: unsupported key \`${k}\` (allowed: ${[...SETTINGS_KEYS].join(", ")})`);
+	}
+	if ("defaultTools" in obj) {
+		const dt = obj.defaultTools;
+		if (!Array.isArray(dt) || !dt.length || !dt.every((x) => typeof x === "string")) {
+			errs.push("settings.overlay.json: defaultTools must be a non-empty array of +tool/-tool deltas");
+		} else {
+			for (const entry of dt as string[]) {
+				if (!/^[+-][a-z_]+$/.test(entry) || !KNOWN_DELTA_TOOLS.has(entry.slice(1)))
+					errs.push(`settings.overlay.json: defaultTools entry \`${entry}\` must be +/- one of ${[...KNOWN_DELTA_TOOLS].join(", ")}`);
+			}
+		}
+	}
+	if ("defaultThinkingLevel" in obj) {
+		if (typeof obj.defaultThinkingLevel !== "string" || !THINKING_LEVELS.has(obj.defaultThinkingLevel))
+			errs.push(`settings.overlay.json: defaultThinkingLevel must be one of ${[...THINKING_LEVELS].join(", ")}`);
+	}
+	if ("codemode" in obj) {
+		const cm = obj.codemode;
+		if (!cm || typeof cm !== "object" || Array.isArray(cm)) errs.push("settings.overlay.json: codemode must be an object");
+		else {
+			const c = cm as Record<string, unknown>;
+			for (const k of Object.keys(c)) if (k !== "mode" && k !== "inlineBudget") errs.push(`settings.overlay.json: unknown codemode key \`${k}\``);
+			if ("mode" in c && c.mode !== "on" && c.mode !== "only") errs.push('settings.overlay.json: codemode.mode must be "on" or "only"');
+			if ("inlineBudget" in c && (typeof c.inlineBudget !== "number" || !Number.isInteger(c.inlineBudget) || c.inlineBudget < 0 || c.inlineBudget > 20000))
+				errs.push("settings.overlay.json: codemode.inlineBudget must be an integer between 0 and 20000");
+		}
+	}
+	if ("compaction" in obj) {
+		const cp = obj.compaction;
+		if (!cp || typeof cp !== "object" || Array.isArray(cp)) errs.push("settings.overlay.json: compaction must be an object");
+		else {
+			const c = cp as Record<string, unknown>;
+			for (const k of Object.keys(c))
+				if (!["enabled", "reserveTokens", "keepRecentTokens"].includes(k)) errs.push(`settings.overlay.json: unknown compaction key \`${k}\``);
+			if ("enabled" in c && typeof c.enabled !== "boolean") errs.push("settings.overlay.json: compaction.enabled must be boolean");
+			for (const nk of ["reserveTokens", "keepRecentTokens"])
+				if (nk in c && (typeof c[nk] !== "number" || !Number.isInteger(c[nk]) || (c[nk] as number) < 0))
+					errs.push(`settings.overlay.json: compaction.${nk} must be a non-negative integer`);
+		}
+	}
+	return errs;
 }
 
 /** The extension a path belongs to, or null. */
@@ -60,7 +136,7 @@ export function validate(tree: Tree, o: ValidateOpts): string[] {
 	const errs: string[] = [];
 	for (const rel of Object.keys(tree)) {
 		if (!SURFACE.some((r) => r.test(rel)))
-			errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, skills/<name>/..., extensions/<name>.ts, extensions/<name>/*.ts, extensions/<name>.check.json)`);
+			errs.push(`off-surface path: ${rel} (allowed: APPEND_SYSTEM.md, skills/<name>/..., prompts/<name>.md, settings.overlay.json, extensions/<name>.ts, extensions/<name>/*.ts, extensions/<name>.check.json)`);
 	}
 	const always = tree["APPEND_SYSTEM.md"] ?? "";
 	if (always.length > o.alwaysOnMax)
@@ -88,6 +164,16 @@ export function validate(tree: Tree, o: ValidateOpts): string[] {
 	}
 	for (const rel of Object.keys(tree)) {
 		if (rel.startsWith("skills/") && !skills.includes(rel.split("/")[1])) errs.push(`${rel}: skill directory without SKILL.md`);
+	}
+	for (const name of promptNames(tree)) {
+		const text = tree[`prompts/${name}.md`];
+		const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+		if (!body) errs.push(`prompts/${name}.md: prompt template body is empty`);
+		if (o.existingPrompts?.has(name) && !o.ownedPrompts?.has(name))
+			errs.push(`prompt template \`${name}\` collides with a template the user's pi already has`);
+	}
+	if ("settings.overlay.json" in tree) {
+		errs.push(...validateSettingsOverlay(tree["settings.overlay.json"]));
 	}
 	const exts = extensionNames(tree);
 	for (const name of exts) {

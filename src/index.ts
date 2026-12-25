@@ -113,7 +113,7 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("learn", {
 		description: "Learn from this session in the background and propose a better pi harness (asks before applying)",
 		getArgumentCompletions: (prefix) => {
-			const items = ["undo", "stop", "model", "help", "--verify", "--yes"].filter((x) => x.startsWith(prefix));
+			const items = ["undo", "stop", "model", "help", "--verify", "--runs", "--k", "--mode", "--probes", "--yes"].filter((x) => x.startsWith(prefix));
 			return items.length ? items.map((v) => ({ value: v, label: v })) : null;
 		},
 		handler: async (raw, ctx) => {
@@ -249,11 +249,17 @@ export default function (pi: ExtensionAPI) {
 			const workerModel = config.worker ?? worker;
 			const improver = config.improver;
 			const runs = args.runs ?? config.verifyRuns;
-			// Learning: per task 1 replay + up to 3 candidates + 1 check. Verifying: current vs proposed
-			// (2 × runs per task), plus, once the library has entries, the library test (two
-			// improvement passes of up to 4 runs plus one shared replay, then 2 × runs).
+			const effectiveConfig: Config = {
+				...config,
+				...(args.k !== undefined ? { recursionK: args.k } : {}),
+				...(args.mode !== undefined ? { recursionMode: args.mode } : {}),
+				...(args.probes !== undefined ? { probes: args.probes } : {}),
+			};
+			const k = effectiveConfig.recursionK ?? 1;
+			const probes = effectiveConfig.probes ?? 1;
+			// Learning: per task (1 + up to 3 candidates + check) × probes × k.
 			const libEntries = new Library(join(p.state, "library")).entries().length;
-			const learnRuns = tasks.length * 5;
+			const learnRuns = tasks.length * 5 * probes * k;
 			const workerRuns = learnRuns + verifyTasks.length * (runs * 2 + (libEntries ? 9 + runs * 2 : 0));
 			const jobId = `job-${stamp()}`;
 			const abort = new AbortController();
@@ -274,7 +280,7 @@ export default function (pi: ExtensionAPI) {
 				[
 					verifyTasks.length
 						? `Learning in the background: up to ${workerRuns} runs of ${workerModel} (${learnRuns} to learn, ${workerRuns - learnRuns} to verify), studied by ${improver}.`
-						: `Learning in the background: up to ${workerRuns} runs of ${workerModel} (1 replay of your task, up to 3 candidate fixes, 1 check of the merged fix)${tasks.length > 1 ? ` per task × ${tasks.length}` : ""}, studied by ${improver}.`,
+						: `Learning in the background: up to ${workerRuns} runs of ${workerModel} (k=${k} ${effectiveConfig.recursionMode ?? "parallel"}, probes=${probes})${tasks.length > 1 ? ` × ${tasks.length} tasks` : ""}, studied by ${improver}.`,
 					`Requests at once: ${Object.entries(config.concurrency).map(([k, v]) => `${k} ${v}`).join(", ")} (change in ${join(p.state, "config.json")}).`,
 					"Keep working. Nothing in your pi changes until you say yes at the end.",
 					'To cancel: "/learn stop"',
@@ -283,7 +289,7 @@ export default function (pi: ExtensionAPI) {
 				"info",
 			);
 			const frozen = Object.fromEntries(verifyTasks.map((t) => [t.id, t.fingerprint()]));
-			void runJob({ jobId, p, config, worker: workerModel, improver, routes, tasks, verifyTasks, runs, frozen, abort }).finally(() => {
+			void runJob({ jobId, p, config: effectiveConfig, worker: workerModel, improver, routes, tasks, verifyTasks, runs, frozen, abort }).finally(() => {
 				running = undefined;
 				unmountWidget();
 			});

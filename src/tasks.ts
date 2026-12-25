@@ -19,6 +19,11 @@ export interface Task {
 	/** One line for lists and reports. */
 	title: string;
 	prompt: string;
+	/**
+	 * Ordered user turns for multi-turn RPC replay (`prompt` -> `agent_settled` -> next turn).
+	 * Present on session tasks with >1 user message; falls back to `prompt` when absent.
+	 */
+	turns?: string[];
 	/** Create the agent's workspace under `dst`; returns the directory the agent starts in. */
 	prepareWorkspace(dst: string): Promise<string>;
 	/** Read-only copy of the task's inputs for the editors (no grader material). */
@@ -280,6 +285,7 @@ export function learnTask(rec: SessionRecord, snap: SnapMeta, work: string): Tas
 		kind: "session",
 		title: `${snap.cwd}: ${rec.prompts[0]?.replace(/\s+/g, " ").slice(0, 80) ?? ""}`,
 		prompt: sessionPrompt(rec.prompts),
+		turns: rec.prompts.length > 1 ? [...rec.prompts] : undefined,
 		hiddenMarkers: [],
 		original: rec.trajectory,
 		prepareWorkspace: prepare,

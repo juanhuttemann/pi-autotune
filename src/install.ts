@@ -14,7 +14,10 @@ interface BackupManifest {
 
 function touchedPaths(...trees: Tree[]): string[] {
 	const s = new Set<string>(["APPEND_SYSTEM.md"]);
-	for (const t of trees) for (const k of Object.keys(t)) s.add(k);
+	for (const t of trees)
+		for (const k of Object.keys(t)) {
+			s.add(k === "settings.overlay.json" ? "settings.json" : k);
+		}
 	return [...s].sort();
 }
 

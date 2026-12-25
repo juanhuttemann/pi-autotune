@@ -19,8 +19,16 @@ export interface Config {
 	verifyRuns: number;
 	/** Command used to start pi (default: the running pi). */
 	piCommand?: string[];
-	/** Run workers with writes outside the run folder discarded (default: on where available). */
+	/** Run workers and editors with writes outside the run folder discarded (default: on where available). */
 	sandbox?: boolean;
+	/** Task-level recursion budget k (Harness² §2.2; default 1). */
+	recursionK?: number;
+	/** Recursion scaling mode when k > 1: parallel (with anonymized selector) or sequential. */
+	recursionMode?: "parallel" | "sequential";
+	/** Probe runs per reference/candidate (Paper App. E.6 variance mitigation; default 1). */
+	probes?: number;
+	/** Enable live RPC repeat-call steering/abort in editor sessions (default: true). */
+	editorLoopGuard?: boolean;
 }
 
 export const DEFAULTS: Config = {
@@ -29,6 +37,10 @@ export const DEFAULTS: Config = {
 	editorTimeoutSec: 1200,
 	alwaysOnMax: 4000,
 	verifyRuns: 5,
+	recursionK: 1,
+	recursionMode: "parallel",
+	probes: 1,
+	editorLoopGuard: true,
 };
 
 export interface Paths {

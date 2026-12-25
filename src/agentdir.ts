@@ -50,6 +50,11 @@ export function stripOwned(dir: string, owned: Tree): void {
 	const skillDirs = new Set<string>();
 	for (const rel of Object.keys(owned)) {
 		if (rel === "APPEND_SYSTEM.md") continue;
+		if (rel === "settings.overlay.json") {
+			stripSettingsOverlay(dir, owned[rel]);
+			rmrf(join(dir, rel));
+			continue;
+		}
 		const m = /^skills\/([^/]+)\//.exec(rel);
 		if (m) skillDirs.add(m[1]);
 		else rmrf(join(dir, rel));
@@ -60,6 +65,45 @@ export function stripOwned(dir: string, owned: Tree): void {
 	for (const s of skillDirs) rmrf(join(dir, "skills", s));
 }
 
+function stripSettingsOverlay(dir: string, raw: string): void {
+	const p = join(dir, "settings.json");
+	if (!existsSync(p)) return;
+	let ov: Record<string, unknown>;
+	let cur: Record<string, unknown>;
+	try {
+		ov = JSON.parse(raw) as Record<string, unknown>;
+		cur = JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>;
+	} catch {
+		return;
+	}
+	if (Array.isArray(ov.defaultTools) && Array.isArray(cur.defaultTools)) {
+		const drop = new Set(ov.defaultTools as string[]);
+		const next = (cur.defaultTools as unknown[]).filter((x) => typeof x !== "string" || !drop.has(x));
+		if (next.length) cur.defaultTools = next;
+		else delete cur.defaultTools;
+	}
+	unlinkSync(p);
+	writeFileSync(p, JSON.stringify(cur, null, 2));
+}
+
+function mergeSettingsOverlay(dir: string, raw: string): void {
+	const ov = JSON.parse(raw) as Record<string, unknown>;
+	const p = join(dir, "settings.json");
+	const cur: Record<string, unknown> = existsSync(p) ? (JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>) : {};
+	if (Array.isArray(ov.defaultTools)) {
+		const base = Array.isArray(cur.defaultTools) ? [...(cur.defaultTools as string[])] : [];
+		for (const item of ov.defaultTools as string[]) if (!base.includes(item)) base.push(item);
+		cur.defaultTools = base;
+	}
+	if (typeof ov.defaultThinkingLevel === "string") cur.defaultThinkingLevel = ov.defaultThinkingLevel;
+	if (ov.codemode && typeof ov.codemode === "object")
+		cur.codemode = { ...((cur.codemode as Record<string, unknown> | undefined) ?? {}), ...(ov.codemode as Record<string, unknown>) };
+	if (ov.compaction && typeof ov.compaction === "object")
+		cur.compaction = { ...((cur.compaction as Record<string, unknown> | undefined) ?? {}), ...(ov.compaction as Record<string, unknown>) };
+	if (existsSync(p)) unlinkSync(p);
+	writeFileSync(p, JSON.stringify(cur, null, 2));
+}
+
 /** Add an overlay exactly as a real install would: APPEND_SYSTEM.md gets a marked block. */
 export function applyOverlay(dir: string, overlay: Tree): void {
 	for (const [rel, text] of Object.entries(overlay)) {
@@ -68,6 +112,8 @@ export function applyOverlay(dir: string, overlay: Tree): void {
 			const p = join(dir, rel);
 			const cur = existsSync(p) ? readFileSync(p, "utf8") : "";
 			writeFileSync(p, `${cur.trim() ? `${cur.trimEnd()}\n\n` : ""}${BEGIN}\n${text.trim()}\n${END}\n`);
+		} else if (rel === "settings.overlay.json") {
+			mergeSettingsOverlay(dir, text);
 		} else {
 			if (existsSync(join(dir, rel))) throw new Error(`overlay would overwrite an existing file: ${rel}`);
 			writeTree({ [rel]: text }, dir);

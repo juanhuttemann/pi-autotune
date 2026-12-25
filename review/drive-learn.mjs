@@ -33,6 +33,9 @@ const CALIBRATED_MODEL = "inference-loan/arc-inference/qwen4-35b-a3b-unlocked";
 const answer = opt("--answer", "no"); // the final Apply prompt; "yes" installs into the live pi
 const verifyDir = opt("--verify", null);
 const runs = opt("--runs", null);
+const kBudget = opt("--k", null);
+const mode = opt("--mode", null);
+const probes = opt("--probes", null);
 const yes = argv.includes("--yes");
 const sessionFile = opt("--session", null);
 const repo = process.env.PI_AUTOTUNE_REPO || resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -160,5 +163,8 @@ const learn = ["/learn"];
 if (!sessionFile) learn.push(resolve(taskdir));
 if (verifyDir) learn.push("--verify", resolve(verifyDir));
 if (runs) learn.push("--runs", String(runs));
+if (kBudget) learn.push("--k", String(kBudget));
+if (mode) learn.push("--mode", String(mode));
+if (probes) learn.push("--probes", String(probes));
 if (yes) learn.push("--yes");
 send({ type: "prompt", message: learn.join(" ") });

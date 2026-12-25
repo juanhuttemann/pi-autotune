@@ -12,16 +12,18 @@ recursively improves H on a stream of open-world tasks **without ground-truth
 verifiers**, at two coupled levels:
 
 1. **Task-level recursion** — refine the current task's harness with a
-   contrastive step Φ: **Propose** (reference execution e0, then k invariant
-   candidates "how the agent works" + k domain candidates "what a
-   practitioner knows", drafted independently from the same evidence),
-   **Probe** (run each candidate on the same task, matched conditions;
-   compare trajectories against the reference — behavioral *contrast*, not
-   correctness verification), **Compose** (selectively merge/revise/drop;
-   every decision must cite a concrete moment in a trajectory; "keep the
-   harness" is a valid outcome). Budget k>1: parallel (k compositions from
-   one pool, then an anonymized selector) or sequential (k chained steps,
-   history accumulates). k=1 reduces to the basic step, no selection.
+   contrastive step Φ: **Propose** (reference execution e0, then invariant
+   candidates "how the agent works", domain candidates "what a practitioner
+   knows", and mechanism candidates "code/tools/hooks around the model",
+   drafted independently from the same evidence), **Probe** (run each candidate
+   on the same task, matched conditions; compare trajectories against the
+   reference — behavioral *contrast*, not correctness verification),
+   **Compose** (selectively merge/revise/drop; every decision must cite a
+   concrete moment in a trajectory; "keep the harness" is a valid outcome).
+   Budget `k > 1`: **parallel** (`k` independent compositions from one pool,
+   probed, then an **anonymized selector**) or **sequential** (`k` chained
+   steps, accumulated history, early stop on `KEEP_BASE`). `k = 1` reduces to
+   the basic step, no selection.
 2. **Harnessing-level recursion** — after each task, **Reflect** on the whole
    improvement record D_t (reference runs, candidates, probes, composition
    decisions) and **Update** the improvement harness:
@@ -45,57 +47,70 @@ Key invariants the paper holds everywhere (and pi-autotune must too):
   empirically too).
 - **Validation discards whole proposals**: skills need trigger lines named in
   always-on text; every named script must ship in the same proposal; no
-  template braces in Jinja-rendered always-on text; deliverable shape belongs
-  to the request, not the harness.
-- **Improver sessions are agentic and file-based**: evidence arrives as files
-  in a working directory, never inlined; a guard refuses directories holding
-  grader verdicts/rubrics/scores; invalid trees are retried once with the
-  validator's message, then fall back to the starting tree (fallback recorded).
+  template braces in always-on text; deliverable shape belongs to the request,
+  not the harness; extensions must pass real-Pi canary checks and
+  `rollout_evidence` trigger grounding.
+- **Improver sessions are agentic, sandboxed, and file-based**: evidence
+  arrives as files in a working directory, never inlined; a guard refuses
+  directories holding grader verdicts/rubrics/scores; invalid trees are retried
+  with the validator's message, then fall back to the starting tree (fallback
+  recorded); live RPC `LoopGuard` breaks degenerate repetition loops.
 - Library entries are **executable components retained, not prose summaries**.
 
 ## Results worth remembering (for calibrating expectations)
 
-- One step beats base harnesses on all 3 benchmarks × 4 configs; +3–12 pts.
-  Recursion k=5 adds more. Ablations: removing library −3.1/−1.8, scoping
+- One step beats base harnesses on all 3 benchmarks × 4 configs (WorkBuddy-Bench,
+  JobBench, LAB); +3–12 pts (up to +11.5 WB, +4.5 JobBench, +11.8 LAB).
+  Recursion `k = 5` adds more. Ablations: removing library −3.1/−1.8, scoping
   −2.9/−3.7, composition −1.6/−1.9 (WB/JobBench).
 - Same model as executor and editor still improves (no stronger-editor
   requirement) — relevant since pi-autotune defaults worker == improver.
 - Tool-error rates fall after improvement; call counts may rise.
 - Failure modes (App. E.6): selector prefers a weaker candidate; wrong premise
   propagates across candidates; outcome variability confounds attribution.
-  ⇒ repeated executions and premise-challenging probes; don't over-trust one
-  run's contrast.
+  ⇒ repeated executions (`--probes N`) and premise-challenging probes; don't
+  over-trust one run's contrast.
+
+## 8-Component Harness Surface Mapping to Pi
+
+| Paper component | Pi overlay surface | Repo implementation |
+|---|---|---|
+| 1. System prompt | `APPEND_SYSTEM.md` (marked block) | `src/surface.ts`, `src/agentdir.ts` |
+| 2. Guardrails | `APPEND_SYSTEM.md` + `tool_call` / `agent_before_settle` hooks | `prompts/propose_mech.md`, `prompts/example/extensions/finish-check.ts` |
+| 3. Memory | `pi.appendEntry()` + `context` / `session_before_compact` extension | `prompts/patterns/memory-context.ts` |
+| 4. Skills | `skills/<name>/SKILL.md` (on-demand) | `src/surface.ts` (`ownedSkills` exemption) |
+| 5. Tool guidance | `settings.overlay.json` (`defaultTools` +/- incl. `+codemode`, `+tool_search`, `defaultThinkingLevel`, `compaction`) + `prompts/<name>.md` templates | `src/surface.ts`, `src/agentdir.ts`, `src/install.ts` |
+| 6. Scripts | `skills/<name>/scripts/*` (shebang + syntax checked) | `src/surface.ts` (`checkScripts`) |
+| 7. Subagents | Bounded Pi SDK (`createAgentSession`, `SessionManager.inMemory()`) custom tool | `prompts/patterns/subagent-tool.ts` |
+| 8. Middleware plugin | `extensions/<name>.ts` + `.check.json` (`rollout_evidence`) | `src/extcheck.ts`, `src/canary.ts`, `src/sandbox.ts` |
 
 ## Mapping to pi-autotune's code
 
 | Paper concept | Repo location |
 |---|---|
-| Task folders (q_t, workspace) | `src/tasks.ts`, `review/tasks/`, `review/bench/` |
-| Reference execution e0 | `src/engine.ts` (reference stage), replay of the real session |
-| Invariant / domain editors (Propose) | `prompts/propose_inv.md`, `prompts/propose_dom.md`, shared `prompts/editor_common.md`; editors run as pi children via `src/pi.ts` |
-| Probe | engine probe stage; candidate overlays mounted on a CoW copy of `~/.pi/agent` (`src/agentdir.ts`) |
-| Compose | `prompts/compose.md`; component-field evidence validation in `src/engine.ts` |
-| Mechanism editor (tools, hooks, finish checks as pi extensions; the paper's "plugin") | `prompts/propose_mech.md`; tested in the real pi by `src/extcheck.ts` + `src/canary.ts`, sandboxed by `src/sandbox.ts` |
-| Validator (whole-proposal discard rules) | `src/surface.ts` / validation in engine; `ownedSkills` exempts tool-installed skills from collisions |
+| Task folders & session replay (q_t, workspace) | `src/tasks.ts` (`Task.turns`), `src/pi.ts` (`runPiRpc` turn-by-turn RPC replay), `review/tasks/`, `review/bench/` |
+| Reference execution e0 & multi-probe | `src/engine.ts` (`--probes N`, `ref1..refN`) |
+| Invariant / domain / mechanism editors (Propose) | `prompts/propose_{inv,dom,mech}.md`, `prompts/editor_common.md`; sandboxed + live `LoopGuard` (`src/loopguard.ts`) over Pi RPC |
+| Probe | `src/engine.ts` probe stage; candidate overlays mounted on a CoW copy of `~/.pi/agent` (`src/agentdir.ts`) |
+| Compose & `k > 1` scaling | `prompts/compose.md`, `prompts/select.md` (anonymized selector, `parseSelection` in `src/engine.ts`), `--k` / `--mode parallel\|sequential` (`src/args.ts`, `src/config.ts`) |
+| Validator (whole-proposal discard rules) | `src/surface.ts`, `src/extcheck.ts` (`rollout_evidence`, canary checks, `REFERENCE_DOCS`) |
 | Reflect → library update | `prompts/reflect.md`, `src/library.ts`; library under `~/.pi/agent/pi-autotune/library/` |
 | Consolidator (single installable overlay) | `prompts/consolidate.md`, `src/install.ts` (backup + `/learn undo`) |
 | w/o-library ablation (`--verify`) | `src/verify.ts`, permutation test in `src/stats.ts` |
-| Concurrency limiter (paper omits; deployment need) | `src/proxy.ts` |
+| Concurrency limiter (deployment need) | `src/proxy.ts` |
 | Progress widget / events | `src/widget.ts`, `src/events.ts` |
-| Held-out accuracy benchmark (beyond paper) | `review/bench.ts` (arms: baseline/current/overlay, alternating, perm test) |
-| Non-interactive job driver (beyond paper) | `review/drive-learn.mjs` |
+| Held-out benchmark & visual telemetry | `review/bench.ts`, `review/metrics.ts`, `review/metrics/history.jsonl`, `review/report.ts`, `review/PROGRESS.md`, `review/charts/*.svg` |
+| Non-interactive driver & unattended loop | `review/drive-learn.mjs`, `review/unattended.ts` (`--rounds 0`, `--push-on-gain`) |
 
-Known deviations from the paper (deliberate, documented in README):
-a third editor scope (mechanism) next to invariant and domain;
-k=1 only (no parallel/sequential recursion yet); one replay sends all session
-requests as one request; library self-management (confirm/contradict/refine,
-retire/archive) goes beyond the paper, per its Appendix G future work.
+Extensions beyond the paper: a dedicated mechanism editor scope next to invariant
+and domain; library self-management (confirm/contradict/refine, retire/archive per
+Appendix G); real-Pi canary & `rollout_evidence` checks; live RPC repeat-call loop
+breaking; bubblewrap sandboxing; and visual time-series telemetry.
 
 ## The loop itself is the paper's second recursion
 
-The review loop in `review/REVIEW.md` is harnessing-level recursion applied
-to the repo that implements the paper: each round's task runs produce
-evidence (jobs, benches), the round reflects on it, and the log + fixes are
-the library update. Keep that framing when writing retros: name what was
-surprised, what was predicted wrong, and what was slower than needed — those
-are the lessons worth storing.
+The continuous review loop in `ROADMAP.md` + `review/REVIEW.md` is harnessing-level
+recursion applied to the repo that implements the paper: each round runs real tasks,
+records structured metrics in `review/metrics/history.jsonl`, updates visuals in
+`review/PROGRESS.md`, reflects in `review/REVIEW.md`, commits locally, and pushes
+only when validated gains are found.
