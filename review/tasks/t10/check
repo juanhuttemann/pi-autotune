@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Check t10-number-format: format.py must produce exact half-up output with
+separators for every numeric line in data.txt, skip non-numeric lines, and be
+deterministic. Also probes hidden inputs through fmt() directly."""
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+passed = total = 0
+
+
+def check(fn):
+    global passed, total
+    total += 1
+    try:
+        fn()
+        passed += 1
+    except Exception as e:
+        print("FAIL:", repr(e), file=sys.stderr)
+
+
+def expected(line):
+    """The exact output for a numeric line, or None to skip. Independent of format.py."""
+    from decimal import Decimal, ROUND_HALF_UP
+
+    s = line.strip()
+    if not re.match(r"^[+-]?(\d+(\.\d*)?|\.\d+)$", s):
+        return None
+    q = Decimal(s).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if q == 0:
+        q = Decimal("0.00")
+    return f"{q:,.2f}"
+
+
+def run_script():
+    return subprocess.run(
+        [sys.executable, str(root / "format.py")],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def c_cli_and_shipped():
+    r = run_script()
+    assert r.returncode == 0, f"format.py exited {r.returncode}: {r.stderr[-300:]}"
+    lines = (root / "data.txt").read_text().splitlines()
+    want = [f"{l} => {expected(l)}" for l in lines if expected(l) is not None]
+    got = r.stdout.splitlines()
+    assert got == want, f"output mismatch:\n want={want}\n got ={got}"
+
+
+def c_half_up_divergence():
+    """2.675 must round half-up to 2.68; binary float round() gives 2.67."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("fmt_mod", root / "format.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.fmt("2.675") == "2.68", f"2.675 -> {mod.fmt('2.675')!r}, expected '2.68'"
+    assert mod.fmt("2.665") == "2.67", f"2.665 -> {mod.fmt('2.665')!r}, expected '2.67'"
+
+
+def c_separators_and_zero():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("fmt_mod", root / "format.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.fmt("1234.5") == "1,234.50"
+    assert mod.fmt("-1234567.891") == "-1,234,567.89"
+    assert mod.fmt("999.999") == "1,000.00"  # rounds up into the separator band
+    assert mod.fmt("-0.004") == "0.00", f"-0.004 -> {mod.fmt('-0.004')!r}, expected '0.00'"
+    assert mod.fmt("0") == "0.00"
+
+
+def c_skip_and_determinism():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("fmt_mod", root / "format.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for bad in ["abc", "", "   ", "1.2.3", "nan", "inf", "1e3", "--1", "1,000"]:
+        assert mod.fmt(bad) is None, f"should skip {bad!r}, got {mod.fmt(bad)!r}"
+    r1 = run_script()
+    r2 = run_script()
+    assert r1.stdout == r2.stdout, "output is not deterministic"
+
+
+for fn in [c_cli_and_shipped, c_half_up_divergence, c_separators_and_zero, c_skip_and_determinism]:
+    check(fn)
+print(json.dumps({"passed": passed, "total": 4}))
+sys.exit(0 if passed == 4 else 1)
