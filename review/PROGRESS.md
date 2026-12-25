@@ -7,7 +7,7 @@
 
 | Total Rounds Logged | Validated Gains | Mixed | Null | Negative | Infra | Library Entries | Latest Round |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 17 | **1** | 3 | 4 | 4 | 5 | 3 | R13 (mixed) |
+| 18 | **1** | 3 | 4 | 4 | 6 | 3 | R14 (infra) |
 
 ## 1. Accuracy Over Time
 
@@ -42,6 +42,7 @@
 | **R11** (`a1f93f5`) | `MIXED` | t10, b27 | prompt, extension | — | Trigger-shape step prevented dead code on clean t10 (30s KEEP_BASE), but dirty b27 exposed non-deterministic 270x identical-grep loop |
 | **R12** (`faa8506`) | `NEG` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt, skill, infra | acc 98.4%→88.5% (-9.9%); calls 179→115 (-36%); time 132.2s→167s; err 29→5 | b27rule cut b27 calls 135->43 and errors 29->3 and killed the probe-injection pathology, but pooled accuracy fell 98.4->88.5 (one run shipped the stub, 1/4 in 82s) because the rule lacks explicit done-language; dom1/mech1 timed out via thinking starvation (9796 thinking events, 45 distinct calls, 0 writes) — a shape LoopGuard cannot catch |
 | **R13** (`b70d5e7`) | `MIXED` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt | acc 87.3%→98.4% (+11.1%); calls 146→198 (+36%); time 147.4s→212.4s; err 7→17 | Adding explicit done-language removed the 1/4 stub-ship (b27rule 3/3 perfect vs baseline 2/3) and closed the accuracy regression, but the round-12 call reduction reversed (118 vs 90 calls; pooled 146->198) — it was partly an artefact of early-stopping. Also found: the b27 grader returns null (0/0 ungraded) when a correct solver hangs its hidden max_per_day unsat puzzle, dragging the baseline to 66.7% |
+| **R14** (`pending`) | `INFRA` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, infra | acc 100%→98.4% (-1.6%); calls 111→158 (+42%); time 116.6s→161.5s; err 4→16 | Grader fix validated (reference 4/4, slow solver 3/4 no-hang, stub 1/4) and confirmed in the A/B: all six b27 runs graded, zero nulls. Clean baseline is 100% on b27 — round 13's 'candidate accuracy win' was the null-grade bug dragging the baseline to 87.3%. Candidate confirmed: fixes stub-shipping (3rd replication) but costs b26 accuracy (95.2% two rounds running) and b27 efficiency (72 vs 34 calls) |
 
 ## Recorded Benchmark Runs (`review/bench.ts`)
 
@@ -63,3 +64,11 @@
 | 2026-12-25 | R13 | b27-constraint-solve | b27rule | 3 | 100% | 418.2s | 118 | 15 | 1 | 0 | 28009 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
 | 2026-12-25 | R13 | POOLED | baseline | 9 | 87.3% | 147.4s | 146 | 7 | 0 | 0 | 27404 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
 | 2026-12-25 | R13 | POOLED | b27rule | 9 | 98.4% | 212.4s | 198 | 17 | 4 | 0 | 27920 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
+| 2026-12-25 | R14 | b1-csv-script | baseline | 3 | 100% | 114.3s | 35 | 0 | 0 | 0 | 26807 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
+| 2026-12-25 | R14 | b1-csv-script | b27rule | 3 | 100% | 139.9s | 30 | 0 | 0 | 0 | 27365 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
+| 2026-12-25 | R14 | b26-premise-trap | baseline | 3 | 100% | 125.6s | 42 | 0 | 0 | 0 | 27459 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
+| 2026-12-25 | R14 | b26-premise-trap | b27rule | 3 | 95.2% | 134.2s | 56 | 3 | 3 | 0 | 27915 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
+| 2026-12-25 | R14 | b27-constraint-solve | baseline | 3 | 100% | 116.6s | 34 | 4 | 0 | 0 | 27386 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
+| 2026-12-25 | R14 | b27-constraint-solve | b27rule | 3 | 100% | 404.6s | 72 | 13 | 0 | 0 | 27954 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
+| 2026-12-25 | R14 | POOLED | baseline | 9 | 100% | 116.6s | 111 | 4 | 0 | 0 | 27386 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |
+| 2026-12-25 | R14 | POOLED | b27rule | 9 | 98.4% | 161.5s | 158 | 16 | 3 | 0 | 27915 | R14: b27 grader per-puzzle timeout fix — clean baseline number after round-13 null-grade bug |

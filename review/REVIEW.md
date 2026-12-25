@@ -1276,3 +1276,93 @@ noisier than round 12 reported.
 - Do NOT chase the efficiency axis further this round: round 13 showed the call reduction was
   an artefact. The standing efficiency target (real call reduction without accuracy cost)
   stays open for a later round with a task that is not accuracy-saturated.
+
+## Round 14 — 2026-12-25
+
+Pre-registration (BEFORE measuring):
+
+- **Target (round 13's Next, evidence-authorized):** the b27 grader nulls the whole grade
+  (0/0 "ungraded") when a correct-but-slow solver hangs its hidden `max_per_day` unsat puzzle
+  (reproduced: baseline_2's solver exceeded 8s on it; the 300s `runProc` timeout killed the
+  grader and `task.check` returned null). ONE bounded change to
+  `review/bench/b27-constraint-solve/check`: run each hidden puzzle in its own child process
+  with a 20s timeout, so a hard puzzle FAILS that check instead of nulling the grade.
+- **Validation (before any bench run):** the new check must pass the reference solution 4/4,
+  grade the extracted slow solver 3/4 (the hidden unsat puzzle times out and FAILS, no hang),
+  and grade the stub 1/4 without hanging. All three verified this round.
+- **Win criterion:** the re-run A/B (same tasks, n=3 per arm, one call) must produce a
+  baseline b27 mean that is NOT dragged down by a null grade — i.e. every baseline run is
+  graded (no 0/0), and the candidate's round-13 accuracy position (3/3 perfect) is confirmed
+  or corrected on a clean baseline. This round is infrastructure: a clean number, not a gain
+  claim. Outcome will be `infra` or `mixed` depending on what the clean baseline shows.
+- **Setup:** identical model/tasks/arms as rounds 12-13, `--round 14 --keep`.
+
+### Round 14 results — the grader fix worked; the clean baseline shows rounds 12-13 were noise
+
+**The grader fix validated first (before any bench run):** the new per-puzzle-timeout check
+passes the reference solution 4/4, grades the extracted slow solver 3/4 (the hidden unsat
+puzzle times out and FAILS that check — no hang, no null), and grades the stub 1/4 without
+hanging. `npm test` (73) and typecheck green.
+
+**The A/B (`bench-2026-12-25T20-26-17`, n=3 per arm, one call, `--keep`):**
+
+| task | baseline | b27rule | p |
+|---|---|---|---|
+| b1-csv-script | 100% (3/3), 35 calls | 100% (3/3), 30 calls | 1.000 |
+| b26-premise-trap | 100% (3/3), 42 calls | 95.2% (2/3), 56 calls | 1.000 |
+| b27-constraint-solve | 100% (3/3), 34 calls | 100% (3/3), 72 calls | 1.000 |
+| POOLED | 100%, 111 calls, 4 errs | 98.4%, 158 calls, 16 errs | 1.000 |
+
+**The grader fix is confirmed in the data:** all six b27 runs graded 4/4 with ZERO nulls
+(round 13 had one null that dragged the baseline to 66.7%). Every run in every arm is now
+graded, so the means are honest.
+
+**What the clean baseline shows — the important finding:** with the null gone, the baseline
+b27 mean is **100% (3/3)**, and the candidate is also 100% (3/3) on b27. So:
+
+1. **Round 13's "candidate accuracy win" (98.4% vs 87.3%) was baseline noise.** The clean
+   baseline is 100%, not 87.3%. The candidate never beat the baseline on accuracy; the
+   round-13 "win" was the null-grade bug dragging the baseline down. Recorded honestly:
+   the mixed-round's accuracy clause was an artefact of the very bug round 14 fixed.
+2. **The candidate does NOT regress on b27** (100% vs 100%) — the done-language fixed the
+   stub-shipping for real (confirmed across three independent A/Bs now: rounds 12, 13, 14).
+3. **The candidate IS more expensive on b27** (72 vs 34 calls, 16 vs 4 errors pooled) and
+   slightly worse on b26 (95.2% vs 100%, one run missing a check, 3 skill reads). The
+   efficiency loss is consistent across rounds 13 and 14: the done-language makes the model
+   verify with hand-picked cases AND still build verification harnesses (b27rule_2 shows 395
+   `fuzz` mentions — a full spiral inside one candidate run).
+4. **b26 is the candidate's weak spot, reproducibly:** 95.2% in rounds 13 AND 14 (one run
+   each missing a check), with the premise-audit skill reading on all runs. The skill's
+   trigger fires on b26 but does not prevent the missed check.
+
+Honest read: an INFRA round with a decisive negative sub-result. The grader fix is a real
+infrastructure gain (grades are now honest and stable). The candidate overlay is now
+characterised cleanly: it fixes the stub-shipping pathology (a real, thrice-confirmed win)
+but costs accuracy on b26 and efficiency everywhere — it is NOT a validated gain, and the
+loop should stop treating rounds 12-13's accuracy swings as signal.
+
+### Retro
+
+1. Surprised: the clean baseline is 100% on b27 — the task is fully saturated for the bare
+   model, so NO accuracy-axis claim about this task is meaningful in either direction. The
+   only real signals are the stub-shipping fix (behavioral, confirmed) and the efficiency
+   cost (consistent).
+2. Predicted wrong: that round 13's candidate accuracy position would survive a clean
+   baseline. It did not — it was the null-grade bug. Two rounds of "accuracy movement" on
+   b27 were grader-side noise, not harness effect.
+3. Slower than needed: 60 min for the A/B; the b27rule_2 run alone took 650s (a full spiral
+   inside one candidate run), which is the efficiency story in one number.
+
+### Next
+
+- **Round 15 candidate (one bounded target):** the b27rule overlay's remaining defect is
+  that it makes the model MORE expensive (verification harnesses on top of hand-picked
+  cases) and slightly worse on b26. The evidence-authorized fix is to NARROW the overlay:
+  drop the premise-audit skill from it (it fires on b26 without preventing the miss, and
+  its validated core is already carried by the prompt paragraph) and keep only the done-
+  language + spec-as-sole-source + standalone-repro paragraphs. Then re-run the SAME A/B
+  (n=3). Win = b26 back to 100% AND b27 calls down toward baseline, with b27 staying 100%.
+  This is a prompt-text change to an existing overlay, authorized by rounds 13-14.
+- The efficiency axis on b27 stays open as a standing target, but only on a task that is NOT
+  accuracy-saturated (M5's job) — b27 is saturated at 100% for the bare model, so call
+  reduction there is the only measurable axis and it is currently NEGATIVE for the candidate.

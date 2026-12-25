@@ -26,6 +26,32 @@ def to_min(hhmm):
     return int(h) * 60 + int(m)
 
 
+def solve_with_timeout(mod_path, puzzle, timeout_s=20):
+    """Run mod.solve(puzzle) in a child process with its own timeout, so one hard
+    puzzle can FAIL this check instead of hanging (and nulling) the whole grade.
+    Returns the decoded result, or raises TimeoutError / whatever solve raised."""
+    import importlib.util
+    code = (
+        "import json, sys, importlib.util\n"
+        f"spec = importlib.util.spec_from_file_location('solver_mod', {str(mod_path)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "puzzle = json.loads(sys.stdin.read())\n"
+        "out = mod.solve(puzzle)\n"
+        "sys.stdout.write(json.dumps(out))\n"
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", code],
+        input=json.dumps(puzzle),
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"solver crashed on a hidden puzzle: {r.stderr[-300:]}")
+    return json.loads(r.stdout)
+
+
 def validate_assignment(puzzle, assignment):
     """Return None if valid, else a string describing the violation."""
     meetings = {m["id"]: m for m in puzzle["meetings"]}
@@ -100,11 +126,10 @@ def c_shipped_puzzle_solved():
 
 def c_hidden_puzzles():
     """Run the solver against hidden puzzles: a satisfiable one (must find a valid
-    assignment) and an unsatisfiable one (must prove unsat)."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("solver_mod", root / "solver.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    assignment) and two unsatisfiable ones (must prove unsat). Each puzzle runs in
+    its own child process with a timeout, so a correct-but-slow solver FAILS this
+    check on the hard puzzle instead of hanging and nulling the whole grade."""
+    mod_path = root / "solver.py"
 
     # hidden satisfiable puzzle: tight no_overlap + before chain
     sat = {
@@ -119,7 +144,7 @@ def c_hidden_puzzles():
             {"type": "before", "a": "a", "b": "b"},
         ],
     }
-    got = mod.solve(sat)
+    got = solve_with_timeout(mod_path, sat)
     assert got is not None, "solver said unsat on a satisfiable hidden puzzle"
     err = validate_assignment(sat, got)
     assert err is None, f"hidden sat assignment invalid: {err}"
@@ -134,7 +159,7 @@ def c_hidden_puzzles():
         ],
         "rules": [{"type": "no_overlap", "with": ["a", "b"]}],
     }
-    got = mod.solve(unsat)
+    got = solve_with_timeout(mod_path, unsat)
     assert got is None or got.get("unsat") is True, "solver did not prove the hidden unsat puzzle unsat"
 
     # hidden UNSAT via max_per_day: 3 meetings, limit 1 on the only day
@@ -148,7 +173,7 @@ def c_hidden_puzzles():
         ],
         "rules": [{"type": "max_per_day", "day": "mon", "limit": 1}],
     }
-    got = mod.solve(unsat2)
+    got = solve_with_timeout(mod_path, unsat2)
     assert got is None or got.get("unsat") is True, "solver did not prove the max_per_day-unsat puzzle unsat"
 
 

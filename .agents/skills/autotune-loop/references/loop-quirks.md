@@ -224,3 +224,20 @@ bench runs; update this file when a round discovers a new quirk.
 - **`--keep` is what made this diagnosable.** Round 12 lost its stub-ship trajectory the same
   way; round 13 kept it and found the grader bug inside it. Always `--keep` when a run fails
   unexpectedly.
+
+## Round 14 operational quirks (2026-12-25)
+
+- **A null grade is not a 0% run, and it silently moves the arm mean.** Confirmed and fixed:
+  b27's `check` now runs each hidden puzzle in its own child process with a 20s timeout, so a
+  correct-but-slow solver FAILS that puzzle (3/4) instead of hanging the grader and nulling
+  the whole grade (0/0). After the fix, all six b27 runs in one A/B graded cleanly. Validate
+  any grader change against the reference solution AND a deliberately slow solver AND the
+  stub before trusting a bench run.
+- **A saturated task makes accuracy-axis claims meaningless in BOTH directions.** b27 is 100%
+  for the bare model on clean graders, so "candidate 98.4% vs baseline 87.3%" (round 13) was
+  pure grader noise, and "candidate 100% vs baseline 100%" (round 14) carries no accuracy
+  signal either. On saturated tasks, only the behavioural/efficiency axes are measurable —
+  and a call-count difference must survive a clean-grader re-run before it is believed.
+- **Three A/Bs on the same task/task-set are the minimum before calling any b27 movement
+  signal.** Rounds 12, 13, 14 each told a different accuracy story; only the third (clean
+  grader) was interpretable. Budget for it.

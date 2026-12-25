@@ -7,6 +7,10 @@ Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual 
 ## [Unreleased]
 
 ### Added
+- **Round 14 review artifacts (2026-12-25):**
+  - Fixed `review/bench/b27-constraint-solve/check`: each hidden puzzle now runs in its own child process with a 20s timeout, so a correct-but-slow solver FAILS that puzzle (3/4) instead of hanging the grader and nulling the whole grade (0/0). Validated against the reference solution (4/4), the extracted slow solver (3/4, no hang), and the stub (1/4).
+  - Recorded the round-14 A/B (b27+b26+b1, n=3 per arm, `--keep`): zero null grades (fix confirmed), clean baseline 100% on b27 — round 13's "candidate accuracy win" was the null-grade bug dragging the baseline down; outcome `infra` with a decisive negative sub-result for the candidate (b26 95.2% two rounds running, b27 calls 72 vs 34).
+  - Documented the null-grade / saturated-task lessons in `references/loop-quirks.md`.
 - **Round 13 review artifacts (2026-12-25):**
   - Added explicit done-language to `review/overlays/b27rule/APPEND_SYSTEM.md` (a working solution passing the given input plus 2-3 hand-picked cases is DONE; a stub or partial implementation is not done) — the evidence-authorized fix for round 12's stub-shipping regression.
   - Recorded the round-13 A/B (b27+b26+b1, n=3 per arm, `--keep`): the done-language removed the 1/4 stub-ship (b27rule 3/3 perfect) and closed the accuracy regression, but the round-12 call reduction reversed (efficiency win was partly the early-stop artefact); outcome `mixed`.
