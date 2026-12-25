@@ -21,6 +21,11 @@ Look in the reference rollout(s) for a moment where better text would not have b
 Choose the ONE mechanism whose absence cost the most in the rollout. If nothing in the
 rollout needed code, KEEP_BASE is the right answer: an extension that never fires is a cost.
 
+Budget yourself before you start: aim to have a first version written in context/harness/
+within a quarter of the session. Exploring the API and the rollouts is preparation, not the
+work; once you know which hook you need, write it and let the validator refine it. An
+orientation that never ends is the failure mode to avoid.
+
 **Start from `context/pi/worked-example/`**: a complete extension with its check file, plus the
 shape of the other hooks. It passes the validator as it is. Write your first version early,
 then refine it: the validator runs your check file and tells you exactly what failed.
@@ -35,6 +40,11 @@ How the code must behave:
   never on this task's names or values.
 - Match how the agent really acts. A program is usually written to a file and then run, so the
   command line alone rarely shows what it does.
+- **Verify the trigger shape against the rollout before you commit to it.** Pick the exact
+  output shape your hook tests (a marker string, a line format, a table layout) and grep the
+  reference rollout for it: if the string never appears there, your extension never fires in
+  a real run — a check file that passes only proves it fires on output you imagined.
+  Re-pick the shape from what the rollout actually prints, or choose KEEP_BASE.
 - A tool must use every parameter it declares, and report failure as failure.
 - Never stand in the way of valid work. Anything that sends the agent back does so at most
   once per request. When unsure, let it through.
