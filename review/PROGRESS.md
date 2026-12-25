@@ -7,7 +7,7 @@
 
 | Total Rounds Logged | Validated Gains | Mixed | Null | Negative | Infra | Library Entries | Latest Round |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 16 | **1** | 2 | 4 | 4 | 5 | 3 | R12 (negative) |
+| 17 | **1** | 3 | 4 | 4 | 5 | 3 | R13 (mixed) |
 
 ## 1. Accuracy Over Time
 
@@ -41,6 +41,7 @@
 | **R10** (`d95db32`) | `MIXED` | t9, t10 | infra, extension, prompt, skill | acc 100%→100% (+0%); calls 7→5 (-29%); time 147.6s→52s; err 0→0 | Shipped real-Pi extcheck & bwrap sandbox; b27 mech timed out (153 calls); t10 mech wrote valid ext that never fired; prompt rule merged |
 | **R11** (`a1f93f5`) | `MIXED` | t10, b27 | prompt, extension | — | Trigger-shape step prevented dead code on clean t10 (30s KEEP_BASE), but dirty b27 exposed non-deterministic 270x identical-grep loop |
 | **R12** (`faa8506`) | `NEG` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt, skill, infra | acc 98.4%→88.5% (-9.9%); calls 179→115 (-36%); time 132.2s→167s; err 29→5 | b27rule cut b27 calls 135->43 and errors 29->3 and killed the probe-injection pathology, but pooled accuracy fell 98.4->88.5 (one run shipped the stub, 1/4 in 82s) because the rule lacks explicit done-language; dom1/mech1 timed out via thinking starvation (9796 thinking events, 45 distinct calls, 0 writes) — a shape LoopGuard cannot catch |
+| **R13** (`pending`) | `MIXED` | b27-constraint-solve,b26-premise-trap,b1-csv-script | bench, prompt | acc 87.3%→98.4% (+11.1%); calls 146→198 (+36%); time 147.4s→212.4s; err 7→17 | Adding explicit done-language removed the 1/4 stub-ship (b27rule 3/3 perfect vs baseline 2/3) and closed the accuracy regression, but the round-12 call reduction reversed (118 vs 90 calls; pooled 146->198) — it was partly an artefact of early-stopping. Also found: the b27 grader returns null (0/0 ungraded) when a correct solver hangs its hidden max_per_day unsat puzzle, dragging the baseline to 66.7% |
 
 ## Recorded Benchmark Runs (`review/bench.ts`)
 
@@ -54,3 +55,11 @@
 | 2026-12-25 | R12 | b27-constraint-solve | b27rule | 3 | 75% | 136.7s | 43 | 3 | 0 | 0 | 27828 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
 | 2026-12-25 | R12 | POOLED | baseline | 9 | 98.4% | 132.2s | 179 | 29 | 0 | 0 | 27373 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
 | 2026-12-25 | R12 | POOLED | b27rule | 9 | 88.5% | 167s | 115 | 5 | 4 | 0 | 27828 | R12: /learn product on b27 spiral evidence (spec-as-sole-source + standalone-repro rule) vs baseline |
+| 2026-12-25 | R13 | b1-csv-script | baseline | 3 | 100% | 139.1s | 21 | 0 | 0 | 0 | 26908 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
+| 2026-12-25 | R13 | b1-csv-script | b27rule | 3 | 100% | 168.7s | 24 | 1 | 0 | 0 | 27413 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
+| 2026-12-25 | R13 | b26-premise-trap | baseline | 3 | 95.2% | 147.4s | 35 | 0 | 0 | 0 | 27414 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
+| 2026-12-25 | R13 | b26-premise-trap | b27rule | 3 | 95.2% | 212.4s | 56 | 1 | 3 | 0 | 27966 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
+| 2026-12-25 | R13 | b27-constraint-solve | baseline | 3 | 66.7% | 900s | 90 | 7 | 0 | 0 | 27437 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
+| 2026-12-25 | R13 | b27-constraint-solve | b27rule | 3 | 100% | 418.2s | 118 | 15 | 1 | 0 | 28009 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
+| 2026-12-25 | R13 | POOLED | baseline | 9 | 87.3% | 147.4s | 146 | 7 | 0 | 0 | 27404 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |
+| 2026-12-25 | R13 | POOLED | b27rule | 9 | 98.4% | 212.4s | 198 | 17 | 4 | 0 | 27920 | R13: b27rule + explicit done-language (fix round-12 stub-shipping regression) |

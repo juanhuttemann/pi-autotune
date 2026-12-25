@@ -1183,3 +1183,96 @@ event-level evidence.
 - b26 skill overhead: the premise-audit skill read 3× on b26 and still missed a check —
   watch whether round 13's done-language change also steadies b26, or whether the skill's
   trigger line should be narrowed.
+
+## Round 13 — 2026-12-25
+
+Pre-registration (BEFORE measuring):
+
+- **Target (round 12's Next, evidence-authorized):** the b27rule overlay's efficiency win was
+  real (b27 calls 135→43, errors 29→3, probe-injection pathology eliminated) but its accuracy
+  regressed (pooled 98.4→88.5; one run shipped the stub, 1/4 in 82s) because the rule has no
+  explicit finish condition — unlike the round-9 shipwhen rule ("that is DONE. Report it.").
+  ONE bounded change: add done-language to `review/overlays/b27rule/APPEND_SYSTEM.md` (a
+  working solution passing the given input plus 2-3 hand-picked cases is DONE; a stub or
+  partial implementation is not done because the spec is fully specified). No job needed —
+  the change is to an existing validated overlay, authorized by round 12's evidence.
+- **Win criterion (same as round 12's, re-run in ONE bench call, n=3 per arm, b27+b26+b1):**
+  WIN = the stub-shipping failure disappears (no run < 50% on b27) AND pooled accuracy >=
+  baseline - one-run-of-noise AND the b27 call reduction is kept (candidate calls < baseline).
+  NULL/LOSS = accuracy still regressed, or the call reduction vanished.
+- **Setup:** identical to round 12 (same model, same tasks, same arms, `--round 13`).
+
+### Round 13 results — done-language fixed the regression; the efficiency win did NOT replicate
+
+**The A/B (`bench-2026-12-25T18-28-06`, n=3 per arm, one call, `--keep`, b27+b26+b1):**
+
+| task | baseline | b27rule | p |
+|---|---|---|---|
+| b1-csv-script | 100% (3/3), 21 calls | 100% (3/3), 24 calls | 1.000 |
+| b26-premise-trap | 95.2% (2/3), 35 calls | 95.2% (2/3), 56 calls | 1.000 |
+| b27-constraint-solve | 66.7% (2/3), 90 calls | **100% (3/3)**, 118 calls | 1.000 |
+| POOLED | 87.3%, 146 calls, 7 errs | 98.4%, 198 calls, 17 errs | 0.730 |
+
+Against the pre-registered criterion, three of four clauses moved and one reversed:
+
+1. **The stub-shipping failure DISAPPEARED (win clause 1 met).** b27rule scored 4/4 on all
+   three runs (mean 100%, 3/3 perfect) where round 12's version scored 75% with one 1/4
+   stub-ship. The done-language ("a working solution passing the given input plus 2-3
+   hand-picked cases is DONE; a stub or partial implementation is not done") is exactly the
+   missing finish condition round 12 diagnosed. The trajectories confirm the mechanism: the
+   b27rule runs cite `hand-picked` cases (3/18/22 mentions) and finish; none shipped a stub.
+2. **Accuracy no longer regresses (win clause 2 met, but on a degraded baseline).** Pooled
+   98.4% vs 87.3% — the candidate is now AHEAD. But the baseline itself dropped from 98.4%
+   (round 12) to 87.3% (round 13) on the SAME tasks and model: one baseline b27 run was
+   graded **null (0/0, "ungraded")** after a 900s timeout, dragging the baseline mean to 66.7%
+   on b27. So the "accuracy win" is partly the baseline getting worse, not only the candidate
+   getting better. Honest read: no regression, but not a clean accuracy gain either.
+3. **The efficiency win did NOT replicate (win clause 3 FAILED — this is the negative).**
+   Round 12's b27rule cut b27 calls to 43 (-68% vs baseline's 135). Round 13's b27rule used
+   118 calls vs baseline's 90 — the candidate is now MORE expensive, and pooled calls rose
+   146→198 (+36%) with errors 7→17. The done-language stopped the early-stop pathology but
+   also removed whatever was making the round-12 candidate cheap: with "verify with 2-3
+   hand-picked cases then ship" the model now does the hand-picked verification AND still
+   builds verification harnesses (the kept trajectories show `fuzz`/`differential` mentions
+   in 2 of 3 candidate runs). The round-12 efficiency win was partly an artefact of the
+   stub-shipping bug — the cheap runs were cheap because they stopped early, not because the
+   rule made the work efficient.
+
+4. **A grader-robustness bug surfaced (infrastructure finding).** baseline_2's solver.py is a
+   correct, complete CSP solver, but it is exponentially slow on the grader's hidden
+   `max_per_day` unsat puzzle (>8s, hangs — reproduced directly against the extracted
+   solver). The grader (`check`, 300s `runProc` timeout) was killed, `task.check` returned
+   null, and the run was recorded **0/0 "ungraded"** instead of a score. A solver that is
+   correct but slow on a hidden puzzle should still grade; the check script's hidden-puzzle
+   section needs a per-puzzle timeout so one hard puzzle cannot null the whole grade. This is
+   a real defect in `review/bench/b27-constraint-solve/check`, found only because `--keep`
+   preserved the trajectory (round 12 lost its equivalent evidence the same way).
+
+Honest read: a MIXED round. The pre-registered fix worked on its target (stub-shipping gone,
+accuracy regression closed) but exposed that the round-12 efficiency win was partly the bug,
+and surfaced a grader defect. The candidate is now honest-but-expensive; the baseline is
+noisier than round 12 reported.
+
+### Retro
+
+1. Surprised: the baseline b27 mean fell 100%→66.7% between two identical-config bench calls
+   — one run graded null because its (correct) solver hung the grader's hidden unsat puzzle.
+   Bench means are only as stable as the graders behind them.
+2. Predicted wrong: that adding done-language would keep the call reduction. It removed the
+   early-stop that made round 12's candidate look cheap; the efficiency win was partly the
+   stub-shipping artefact.
+3. Slower than needed: 99 min for the A/B, of which ~30 min was the two 900s baseline
+   timeouts plus the hung grader. A per-puzzle grader timeout would have cut that.
+
+### Next
+
+- **Round 14 candidate (one bounded target, evidence-authorized):** fix the b27 grader's
+  hidden-puzzle section to run each hidden puzzle under its own short timeout (e.g. 20s) and
+  count a timeout as a FAIL for that puzzle, not a null grade — so a correct-but-slow solver
+  grades honestly instead of vanishing. This is a `review/bench/` check-script change, not a
+  src change; validate it against the reference solution and the extracted slow solver. Then
+  re-run the SAME A/B (n=3, b27+b26+b1) to get a clean baseline number and settle whether the
+  candidate's accuracy is genuinely ahead or the round-13 "win" was baseline noise.
+- Do NOT chase the efficiency axis further this round: round 13 showed the call reduction was
+  an artefact. The standing efficiency target (real call reduction without accuracy cost)
+  stays open for a later round with a task that is not accuracy-saturated.

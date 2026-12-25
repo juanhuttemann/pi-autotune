@@ -202,3 +202,25 @@ bench runs; update this file when a round discovers a new quirk.
 - **`review/bench.ts` deletes its temp dir without `--keep`** — trajectories of failed runs
   are gone unless you pass `--keep`. Round 12 lost the stub-shipping trajectory that way;
   the grade summary survived in the log. Use `--keep` when a run fails unexpectedly.
+
+## Round 13 operational quirks (2026-12-25)
+
+- **A bench grade can be null ("0/0 ungraded") when the grader itself dies, and that reads as
+  a 0% run.** b27's `check` runs hidden puzzles through the solver with no per-puzzle timeout;
+  baseline_2's (correct) solver hung the hidden `max_per_day` unsat puzzle, the 300s `runProc`
+  timeout killed the grader, `task.check` returned null, and the run was recorded 0/0 — which
+  dragged the baseline b27 mean from 100% to 66.7% between two identical-config bench calls.
+  When a bench mean moves unexpectedly, check `grades/<task>/<label>.json` for null before
+  believing the arm regressed. Fix direction: per-puzzle timeouts in the check script so one
+  hard puzzle FAILS, not nulls, the grade.
+- **An efficiency win can be an artefact of a different bug.** Round 12's b27rule cut calls
+  68% but also shipped a stub (1/4). Round 13's done-language removed the stub — and the call
+  reduction vanished (118 vs 90). The cheap runs were cheap because they stopped early, not
+  because the rule made the work efficient. Never attribute an efficiency win to a rule until
+  the accuracy axis is clean in the SAME run.
+- **Bench means are only as stable as the graders behind them.** Two identical-config A/Bs
+  (rounds 12 and 13) produced baseline b27 means of 100% and 66.7% purely from grader-side
+  variance. Report per-run grades, not just means, when a baseline moves.
+- **`--keep` is what made this diagnosable.** Round 12 lost its stub-ship trajectory the same
+  way; round 13 kept it and found the grader bug inside it. Always `--keep` when a run fails
+  unexpectedly.

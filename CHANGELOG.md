@@ -7,6 +7,10 @@ Detailed experimental logs live in [review/REVIEW.md](review/REVIEW.md); visual 
 ## [Unreleased]
 
 ### Added
+- **Round 13 review artifacts (2026-12-25):**
+  - Added explicit done-language to `review/overlays/b27rule/APPEND_SYSTEM.md` (a working solution passing the given input plus 2-3 hand-picked cases is DONE; a stub or partial implementation is not done) — the evidence-authorized fix for round 12's stub-shipping regression.
+  - Recorded the round-13 A/B (b27+b26+b1, n=3 per arm, `--keep`): the done-language removed the 1/4 stub-ship (b27rule 3/3 perfect) and closed the accuracy regression, but the round-12 call reduction reversed (efficiency win was partly the early-stop artefact); outcome `mixed`.
+  - Documented the b27 grader null-grade defect and the "efficiency win as bug artefact" lesson in `references/loop-quirks.md`.
 - **Round 12 review artifacts & candidate (2026-12-25):**
   - Added `review/overlays/b27rule/` — the `/learn` product on the b27 spiral evidence (`APPEND_SYSTEM.md` spec-as-sole-source + standalone-repro rule, plus the `premise-audit` skill), validated with `review/overlay.ts check`.
   - Recorded the round-12 A/B (b27+b26+b1, n=3 per arm): efficiency win on b27 (calls 135→43, errors 29→3, probe-injection pathology eliminated) with an accuracy regression (pooled 98.4%→88.5%, one run shipped the stub) — outcome `negative`, honestly recorded.
